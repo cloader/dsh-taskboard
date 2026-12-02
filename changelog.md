@@ -5,14 +5,10 @@
 - **恢复归档会话**。从任务卡片或任务详情打开已归档的会话时，确认框提供「恢复并打开」和「取消」。确认后打开原聊天记录。 [#108](https://github.com/cloader/dsh-taskboard/issues/108)
 - **模板下拉滚动**。「新建任务」的模板列表超出可用空间时可以滚动，「空白任务」和「管理模板」固定在菜单首尾。 [#108](https://github.com/cloader/dsh-taskboard/issues/108)
 
-感谢 [@lizhs](https://github.com/lizhs) 的反馈。
-
 **English**
 
 - **Archived session recovery**. When opening an archived session from a task card or task details, choose **Restore and open** or **Cancel**. Confirming opens the original conversation. [#108](https://github.com/cloader/dsh-taskboard/issues/108)
 - **Scrollable template menu**. The **New Task** template list scrolls when it exceeds the available space. **Blank task** and **Manage templates** stay at the top and bottom of the menu. [#108](https://github.com/cloader/dsh-taskboard/issues/108)
-
-Thanks to [@lizhs](https://github.com/lizhs) for the feedback.
 
 ### 0.10.1 — 2026-11-24
 
