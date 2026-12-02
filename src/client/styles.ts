@@ -770,6 +770,8 @@ span.dsh-atb-comment-delivered { cursor: default; }
   color: var(--dsw-alias-label-primary, inherit);
 }
 .dsh-atb-alert .dsh-atb-btn { padding: 6px 28px; font-size: 13px; }
+.dsh-atb-alert-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.dsh-atb-alert-actions .dsh-atb-btn[aria-disabled="true"] { opacity: .55; cursor: wait; }
 
 .dsh-atb-isolation-note { display: block; margin-top: 6px; font-size: 11px; color: var(--dsw-alias-label-tertiary, gray); }
 .dsh-atb-mode-picker[data-disabled="true"] .dsh-atb-mode-opt { cursor: not-allowed; opacity: .55; }
@@ -924,6 +926,10 @@ color: var(--dsw-alias-state-business-primary, #3e63dd);
   border: 1px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25));
   box-shadow: var(--dsw-shadow-lv3, 0 12px 32px rgba(0,0,0,.18));
 }
+.dsh-atb-newmenu-list-tasks { box-sizing: border-box; }
+.dsh-atb-newmenu-list-tasks > .dsh-atb-newmenu-opt,
+.dsh-atb-newmenu-list-tasks > .dsh-atb-newmenu-sep { flex-shrink: 0; }
+.dsh-atb-newmenu-templates { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
 .dsh-atb-newmenu-opt {
   border: none; background: none; text-align: left; cursor: pointer; padding: 7px 10px;
   font-size: 12.5px; color: inherit; border-radius: 7px; white-space: nowrap;

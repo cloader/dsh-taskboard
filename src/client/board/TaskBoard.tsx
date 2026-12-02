@@ -4,7 +4,7 @@
  *
  * @module dsh-taskboard/client/board/TaskBoard
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { BoardController, ControllerState } from '../controller.ts'
 import type { TaskRecord, TaskStatus, Urgency } from '../../shared/protocol.ts'
 import { MAIN_STATUSES, canTransition, completedDisplayLimitOf } from '../../shared/protocol.ts'
@@ -190,7 +190,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
       if (target.closest('.dsh-atb-card')) return
 
       // Modals, dropdown menus, context menus: keep existing modal behaviors untouched
-      if (target.closest('.dsh-atb-modal, .dsh-atb-modal-backdrop, .dsh-atb-newmenu-backdrop, .dsh-atb-newmenu, .dsh-atb-dropdown, .dsh-atb-btn-menu')) return
+      if (target.closest('.dsh-atb-modal, .dsh-atb-modal-backdrop, .dsh-atb-alert-backdrop, .dsh-atb-newmenu-backdrop, .dsh-atb-newmenu, .dsh-atb-dropdown, .dsh-atb-btn-menu')) return
 
       controller.select(undefined)
     }
@@ -201,9 +201,30 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
     }
   }, [selected, controller])
   const { alert: showAlert, el: alertEl } = useAlert()
-  // + 新建任务 ▼ dropdown (0.4.0): blank / templates / manage / import.
+  // + 新建任务 ▼ dropdown: blank / templates / manage.
   const [newMenuOpen, setNewMenuOpen] = useState(false)
+  const newMenuRef = useRef<HTMLDivElement>(null)
   const closeMenu = (): void => setNewMenuOpen(false)
+  useLayoutEffect(() => {
+    const menu = newMenuRef.current
+    const board = menu?.closest('.dsh-atb-board')
+    const toolbar = menu?.closest('.dsh-atb-toolbar')
+    if (menu == null || board == null || toolbar == null) return
+    const fitMenu = () => {
+      const bottom = Math.min(window.innerHeight, board.getBoundingClientRect().bottom)
+      const available = Math.max(0, bottom - menu.getBoundingClientRect().top - 8)
+      menu.style.maxHeight = `${available}px`
+    }
+    fitMenu()
+    window.addEventListener('resize', fitMenu)
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(fitMenu)
+    observer?.observe(board)
+    observer?.observe(toolbar)
+    return () => {
+      window.removeEventListener('resize', fitMenu)
+      observer?.disconnect()
+    }
+  }, [newMenuOpen])
   // ⬇ 导出 ▼ dropdown (0.5.1): whole-ledger JSON backup or task-list CSV.
   const [exportOpen, setExportOpen] = useState(false)
   const closeExport = (): void => setExportOpen(false)
@@ -231,28 +252,30 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
           {newMenuOpen && (
             <>
               <div className="dsh-atb-newmenu-backdrop" onClick={closeMenu} />
-              <div className="dsh-atb-newmenu-list">
+              <div className="dsh-atb-newmenu-list dsh-atb-newmenu-list-tasks" ref={newMenuRef}>
                 <button type="button" className="dsh-atb-newmenu-opt" onClick={() => { closeMenu(); controller.setComposer(true) }}>{t('board.action.blankTask')}</button>
-                {groupTemplatesByCategory(state.templates).map(group => (
-                  <div key={group.category ?? '\u0000'} className="dsh-atb-newmenu-catgroup">
-                    <div className="dsh-atb-newmenu-cat">{categoryLabel(group.category, t)} ({group.templates.length})</div>
-                    {group.templates.map(tpl => {
-                      const name = localizeBuiltinName(tpl)
-                      const spec = localizeBuiltinTask(tpl)
-                      return (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          className="dsh-atb-newmenu-opt"
-                          title={spec.description !== undefined && spec.description.length > 0 ? spec.description.slice(0, 120) : name}
-                          onClick={() => { closeMenu(); controller.newFromTemplate(spec) }}
-                        >
-                          {name}
-                        </button>
-                      )
-                    })}
-                  </div>
-                ))}
+                <div className="dsh-atb-newmenu-templates">
+                  {groupTemplatesByCategory(state.templates).map(group => (
+                    <div key={group.category ?? '\u0000'} className="dsh-atb-newmenu-catgroup">
+                      <div className="dsh-atb-newmenu-cat">{categoryLabel(group.category, t)} ({group.templates.length})</div>
+                      {group.templates.map(tpl => {
+                        const name = localizeBuiltinName(tpl)
+                        const spec = localizeBuiltinTask(tpl)
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            className="dsh-atb-newmenu-opt"
+                            title={spec.description !== undefined && spec.description.length > 0 ? spec.description.slice(0, 120) : name}
+                            onClick={() => { closeMenu(); controller.newFromTemplate(spec) }}
+                          >
+                            {name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
+                </div>
                 <div className="dsh-atb-newmenu-sep" />
                 <button type="button" className="dsh-atb-newmenu-opt" onClick={() => { closeMenu(); controller.openTemplateManager() }}>{t('board.action.manageTemplates')}</button>
               </div>

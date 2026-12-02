@@ -10,6 +10,11 @@
 import { humanWaiting } from '../../shared/human-wait.ts'
 import type { BoardSettings, TaskRecord } from '../../shared/protocol.ts'
 
+/** Compact ID display, omitting the session prefix when present. */
+export function shortId(id: string | undefined): string {
+  return id?.replace(/^session-(taskboard-)?/, '').slice(0, 8) ?? ''
+}
+
 /**
  * Initial project for the task form (#56): the task being edited wins, then
  * the board's project filter, then the configured default project when it is

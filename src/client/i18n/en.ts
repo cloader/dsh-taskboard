@@ -220,6 +220,8 @@ export const en: TaskboardDict = {
   'card.session.tagTitleWithTitle': 'Associated session: {title} ({id}, click to jump)',
   'card.session.missing': 'The session has been deleted ({id}) and cannot be opened',
   'card.session.archived': 'The session is archived ({id}) and hidden from the session list',
+  'card.session.restoreAndOpen': 'Restore and open',
+  'card.session.restoreFailed': 'Could not restore this session ({id}). Try again or unarchive it from the DSH session list.',
   'card.session.unavailable': 'Session navigation unavailable; session id: {id}',
   'card.reject.placeholder': 'Reason for sending back (optional; the agent reads it before starting)…',
   'card.reject.confirm': 'Send back to todo',
