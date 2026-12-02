@@ -12,7 +12,7 @@ import type { AttachmentUpload, ChangeEvent, DiagnosticsResponse, QueueClearResp
 import type { ChecklistItem, TaskLedger, TaskRecord, Urgency } from '../shared/protocol.ts'
 import { emptyLedger } from '../shared/protocol.ts'
 import type { TaskboardClient } from './api.ts'
-import type { SessionJumpResult } from './session-jump.ts'
+import type { SessionJumper, SessionJumpResult } from './session-jump.ts'
 import { translate } from './i18n/runtime.ts'
 
 /** View filters over the ledger. */
@@ -141,7 +141,7 @@ export class BoardController {
   private refreshInFlight: Promise<void> | undefined
   /** Newest change-frame revision seen on the SSE stream (S16 refresh chase). */
   private seenRevision: number | undefined
-  private sessionJumper: ((sessionId: string) => Promise<SessionJumpResult>) | undefined
+  private sessionJumper: SessionJumper | undefined
   private sessionTitles: (() => Record<string, { displayTitle?: string; title?: string }>) | undefined
   /** Composer catalog faces, installed formally by the client entry (T13). */
   private readonly catalogFaces: {
@@ -380,7 +380,7 @@ export class BoardController {
    * by the client entry). Without it openSession reports 'unavailable'.
    * @param jumper - the jump function from createSessionJumper.
    */
-  installSessionJumper(jumper: (sessionId: string) => Promise<SessionJumpResult>): void {
+  installSessionJumper(jumper: SessionJumper): void {
     this.sessionJumper = jumper
   }
 
@@ -488,16 +488,16 @@ export class BoardController {
 
   /**
    * Jump to an execution's session (open it in the GUI). On success the board
-   * closes so the conversation shows; a deleted-or-archived session reports
-   * 'missing' for the caller to prompt about.
+   * closes so the conversation shows. Archived sessions require explicit confirmation.
    * @param sessionId - the execution's session id.
+   * @param options - whether the user confirmed restoring an archived session.
    * @returns the jump outcome.
    */
-  async openSession(sessionId: string): Promise<SessionJumpResult> {
+  async openSession(sessionId: string, options?: Parameters<SessionJumper>[1]): Promise<SessionJumpResult> {
     if (this.sessionJumper === undefined) return 'unavailable'
     let result: SessionJumpResult
     try {
-      result = await this.sessionJumper(sessionId)
+      result = await this.sessionJumper(sessionId, options)
     } catch {
       return 'unavailable'
     }

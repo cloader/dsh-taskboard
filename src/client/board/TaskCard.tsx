@@ -14,20 +14,15 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import type { BoardController } from '../controller.ts'
 import { taskSessionId, type TaskRecord } from '../../shared/protocol.ts'
-import { checkNeedsHuman, fmtTime, isStaleClaim } from './format.ts'
+import { checkNeedsHuman, fmtTime, isStaleClaim, shortId } from './format.ts'
 import { OUTCOME_KEYS, URGENCY_KEYS } from './labels.ts'
 import { useT } from '../i18n/runtime.ts'
 import { externalTypeLabel } from '../external-api.ts'
 import { dependenciesEnabled, dependencyState } from '../../shared/dependencies.ts'
+import { useSessionJump } from './useSessionJump.tsx'
 
 /** dataTransfer type carrying the dragged task id. */
 export const DRAG_TYPE = 'application/x-dsh-atb-task'
-
-/** Compact session-id display (execution sessions carry the taskboard infix). */
-export function shortId(id: string | undefined): string {
-  if (id === undefined) return ''
-  return id.replace(/^session-(taskboard-)?/, '').slice(0, 8)
-}
 
 /**
  * Resolve the most relevant session ID associated with a task.
@@ -60,6 +55,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
   const latestWithGit = last
   const targetSessionId = resolveTaskSessionId(task)
   const sessionTitle = controller.getSessionTitle(targetSessionId)
+  const { jumpToSession, restoreDialog } = useSessionJump(controller, t, onAlert ?? (message => window.alert(message)))
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -108,23 +104,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
 
     // Only the card surface itself, ignore nested buttons/inputs (like quick-reject controls)
     if (e.target !== e.currentTarget && (e.target as HTMLElement).closest('button, input, textarea')) return
-    if (targetSessionId !== undefined) {
-      void controller.openSession(targetSessionId).then(result => {
-        if (result === 'missing') {
-          const msg = t('card.session.missing', { id: shortId(targetSessionId) })
-          if (onAlert !== undefined) onAlert(msg)
-          else alert(msg)
-        } else if (result === 'archived') {
-          const msg = t('card.session.archived', { id: shortId(targetSessionId) })
-          if (onAlert !== undefined) onAlert(msg)
-          else alert(msg)
-        } else if (result === 'unavailable') {
-          const msg = t('card.session.unavailable', { id: targetSessionId })
-          if (onAlert !== undefined) onAlert(msg)
-          else alert(msg)
-        }
-      })
-    }
+    if (targetSessionId !== undefined) jumpToSession(targetSessionId)
   }
 
   return (
@@ -264,21 +244,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
             }
             onClick={(e) => {
               e.stopPropagation()
-              void controller.openSession(targetSessionId).then(result => {
-                if (result === 'missing') {
-                  const msg = t('card.session.missing', { id: shortId(targetSessionId) })
-                  if (onAlert !== undefined) onAlert(msg)
-                  else alert(msg)
-                } else if (result === 'archived') {
-                  const msg = t('card.session.archived', { id: shortId(targetSessionId) })
-                  if (onAlert !== undefined) onAlert(msg)
-                  else alert(msg)
-                } else if (result === 'unavailable') {
-                  const msg = t('card.session.unavailable', { id: targetSessionId })
-                  if (onAlert !== undefined) onAlert(msg)
-                  else alert(msg)
-                }
-              })
+              jumpToSession(targetSessionId)
             }}
           >
             💬 {t('card.session.badge', { id: shortId(targetSessionId) })}
@@ -329,6 +295,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
               </button>
             </div>
           ))}
+      {restoreDialog}
     </div>
   )
 }
