@@ -827,7 +827,8 @@ describe('client half', () => {
     closePanel.mockClear()
 
     // Fake runtime services: list mirror + archive set + staging open.
-    let byId: Record<string, unknown> = { 's-live': {}, 's-arch': {} }
+    let byId: Record<string, unknown> = { 's-live': {}, 's-arch': {}, 's-deleted-on-restore': {}, 's-denied': {} }
+    let archivedSessionIds = ['s-arch', 's-deleted-on-restore', 's-denied']
     let lagging = false // when true, refresh() reveals the late-listed session
     const opened: string[] = []
     let refreshed = 0
@@ -839,13 +840,19 @@ describe('client half', () => {
       },
       list: { getSnapshot: () => ({ byId }) },
     }
-    const workspaces = { list: { getSnapshot: () => ({ archivedSessionIds: ['s-arch'] }) } }
+    const workspaces = { list: { getSnapshot: () => ({ archivedSessionIds }) } }
+    const unarchiveSession = vi.fn(async (id: string) => {
+      if (id === 's-denied') throw new Error('permission denied')
+      if (id === 's-deleted-on-restore') delete byId[id]
+      archivedSessionIds = archivedSessionIds.filter(archived => archived !== id)
+    })
 
     // LAZY resolution: services absent at first (jump degrades), then present.
     let provided = false
     controller.installSessionJumper(createSessionJumper({
       getSessions: () => (provided ? sessions : undefined) as never,
       getWorkspaces: () => (provided ? workspaces : undefined) as never,
+      getUiWorkspace: () => ({ openSession: sessions.open, unarchiveSession }),
     }))
     expect(await controller.openSession('s-live')).toBe('unavailable')
     expect(closePanel).not.toHaveBeenCalled()
@@ -859,6 +866,7 @@ describe('client half', () => {
     // Archived: a definitive verdict — no refresh, never opened.
     closePanel.mockClear()
     expect(await controller.openSession('s-arch')).toBe('archived')
+    expect(unarchiveSession).not.toHaveBeenCalled()
     expect(refreshed).toBe(0)
     expect(opened).toEqual(['s-live'])
     expect(closePanel).not.toHaveBeenCalled()
@@ -873,6 +881,15 @@ describe('client half', () => {
     expect(await controller.openSession('s-late')).toBe('opened')
     expect(refreshed).toBe(2)
     expect(opened).toEqual(['s-live', 's-late'])
+
+    expect(await controller.openSession('s-arch', { restoreArchived: true })).toBe('opened')
+    expect(unarchiveSession).toHaveBeenCalledWith('s-arch')
+    expect(opened).toEqual(['s-live', 's-late', 's-arch'])
+    closePanel.mockClear()
+    expect(await controller.openSession('s-deleted-on-restore', { restoreArchived: true })).toBe('missing')
+    expect(await controller.openSession('s-denied', { restoreArchived: true })).toBe('restore-failed')
+    expect(opened).toEqual(['s-live', 's-late', 's-arch'])
+    expect(closePanel).not.toHaveBeenCalled()
 
     controller.dispose()
   })
@@ -2142,11 +2159,15 @@ describe('client half', () => {
       refresh: async () => {},
       list: { getSnapshot: () => ({ byId: { 'session-taskboard-t-live-11112222': {}, 'session-taskboard-t-arch-33334444': {} } }) },
     }
-    const workspaces = { list: { getSnapshot: () => ({ archivedSessionIds: ['session-taskboard-t-arch-33334444'] }) } }
+    const archivedId = taskArchived.executions[0]!.sessionId
+    let archivedSessionIds = [archivedId]
+    const workspaces = { list: { getSnapshot: () => ({ archivedSessionIds }) } }
+    const unarchiveSession = vi.fn(async () => { archivedSessionIds = [] })
 
     controller.installSessionJumper(createSessionJumper({
       getSessions: () => sessions as never,
       getWorkspaces: () => workspaces as never,
+      getUiWorkspace: () => ({ openSession: sessions.open, unarchiveSession }),
     }))
     controller.start()
     await new Promise(r => setTimeout(r, 10))
@@ -2184,7 +2205,7 @@ describe('client half', () => {
     root.unmount()
     host.remove()
 
-    // 3. TaskCard with archived session alerts on double-click
+    // 3. TaskCard prompts on archived sessions and only restores after confirmation.
     host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)
@@ -2199,9 +2220,23 @@ describe('client half', () => {
     const archCard = host.querySelector<HTMLElement>('.dsh-atb-card')!
     archCard.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
     await new Promise(r => setTimeout(r, 20))
-    expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toContain('该会话已归档')
+    const dialog = document.querySelector('[role="alertdialog"]')!
+    expect(dialog.textContent).toContain('该会话已归档')
+    const buttons = [...dialog.querySelectorAll('button')]
+    expect(buttons.map(button => button.textContent)).toEqual(['取消', '恢复并打开'])
+    expect(document.activeElement).toBe(buttons[0])
+    buttons[0]!.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull())
+    expect(unarchiveSession).not.toHaveBeenCalled()
     expect(closePanel).not.toHaveBeenCalled()
+
+    host.querySelector<HTMLElement>('[data-kind="session"]')!.click()
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).not.toBeNull())
+    document.querySelector<HTMLButtonElement>('[role="alertdialog"] [data-primary="true"]')!.click()
+    await vi.waitFor(() => expect(closePanel).toHaveBeenCalledTimes(1))
+    expect(unarchiveSession).toHaveBeenCalledExactlyOnceWith(archivedId)
+    expect(opened).toEqual(['session-taskboard-t-live-11112222', archivedId])
+    expect(alerts).toHaveLength(0)
     root.unmount()
     host.remove()
 
@@ -2228,7 +2263,7 @@ describe('client half', () => {
     // Click top session button in TaskDetail
     topSessionBtn.click()
     await new Promise(r => setTimeout(r, 20))
-    expect(opened).toEqual(['session-taskboard-t-live-11112222', 'session-taskboard-t-live-11112222'])
+    expect(opened).toEqual(['session-taskboard-t-live-11112222', archivedId, 'session-taskboard-t-live-11112222'])
     expect(closePanel).toHaveBeenCalledTimes(1)
 
     root.unmount()

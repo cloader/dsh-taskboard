@@ -13,22 +13,17 @@ import type { BoardController } from '../controller.ts'
 import type { CommentRecord, ExecutionRecord, TaskRecord } from '../../shared/protocol.ts'
 import { canTransition, checklistProgress, taskAssociatedSessionIds, taskSessionId } from '../../shared/protocol.ts'
 import { useAlert } from './AlertModal.tsx'
-import { checkNeedsHuman, fmtTime, isStaleClaim } from './format.ts'
+import { checkNeedsHuman, fmtTime, isStaleClaim, shortId } from './format.ts'
 import { MOVE_KEYS, OUTCOME_KEYS, STATUS_KEYS, URGENCY_KEYS } from './labels.ts'
 import { useT, type Translate } from '../i18n/runtime.ts'
 import { IMAGE_ACCEPT, acceptedImageFiles, imageAlt, imageMarkdown, insertImageMarkdown } from '../image-insert.ts'
 import { dependenciesEnabled, dependencyState, referencingTasks } from '../../shared/dependencies.ts'
+import { useSessionJump } from './useSessionJump.tsx'
 
 /** Statuses a user may move this task to, per the state machine. */
 function moveTargets(task: TaskRecord): TaskRecord['status'][] {
   const all: TaskRecord['status'][] = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled', 'archived']
   return all.filter(to => canTransition(task.status, to))
-}
-
-/** Compact session-id display (execution sessions carry the taskboard infix). */
-function shortId(id: string | undefined): string {
-  if (id === undefined) return ''
-  return id.replace(/^session-(taskboard-)?/, '').slice(0, 8)
 }
 
 /**
@@ -658,6 +653,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
   // 执行记录默认折叠：细节按需展开，避免长卡（用户要求 0.9.x）。
   const [execOpen, setExecOpen] = useState(false)
   const { alert: showAlert, el: alertEl } = useAlert()
+  const { jumpToSession, restoreDialog } = useSessionJump(controller, t, showAlert)
   const ws = controller.getSnapshot().workspaces.find(w => w.id === task.workspaceId)
   const dependencyLedger = controller.getSnapshot().ledger
   const dependencies = dependenciesEnabled(dependencyLedger.settings) ? dependencyState(dependencyLedger.tasks, task) : []
@@ -732,15 +728,6 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
     } finally {
       setCommentUploading(false)
     }
-  }
-
-  /** Jump to an execution's session; prompt precisely when it cannot open. */
-  const jumpToSession = (sessionId: string): void => {
-    void controller.openSession(sessionId).then(result => {
-      if (result === 'missing') showAlert(t('card.session.missing', { id: shortId(sessionId) }))
-      else if (result === 'archived') showAlert(t('card.session.archived', { id: shortId(sessionId) }))
-      else if (result === 'unavailable') showAlert(t('card.session.unavailable', { id: sessionId }))
-    })
   }
 
   return (
@@ -1218,6 +1205,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
       </div>
 
       {alertEl}
+      {restoreDialog}
     </div>
   )
 }

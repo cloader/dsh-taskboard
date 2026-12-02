@@ -221,6 +221,8 @@ export const ru: TaskboardDict = {
   'card.session.tagTitleWithTitle': 'Связанная сессия: {title} ({id}, нажмите, чтобы перейти)',
   'card.session.missing': 'Сессия удалена ({id}), открыть нельзя',
   'card.session.archived': 'Сессия в архиве ({id}) и скрыта из списка сессий',
+  'card.session.restoreAndOpen': 'Восстановить и открыть',
+  'card.session.restoreFailed': 'Не удалось восстановить сессию ({id}). Повторите попытку или восстановите её из списка сессий DSH.',
   'card.session.unavailable': 'Переход к сессии недоступен; id сессии: {id}',
   'card.reject.placeholder': 'Причина возврата (необязательно; агент прочитает её перед стартом)…',
   'card.reject.confirm': 'Вернуть в «К выполнению»',

@@ -222,6 +222,8 @@ export const zh = {
   'card.session.tagTitleWithTitle': '所属会话：{title}（{id}，点击跳转）',
   'card.session.missing': '该会话已被删除（{id}），无法打开',
   'card.session.archived': '该会话已归档（{id}），已从会话列表隐藏',
+  'card.session.restoreAndOpen': '恢复并打开',
+  'card.session.restoreFailed': '无法恢复该会话（{id}），请稍后重试或从 DSH 会话列表取消归档。',
   'card.session.unavailable': '会话导航不可用，会话 ID：{id}',
   'card.reject.placeholder': '退回原因（可选，agent 开工前会读）…',
   'card.reject.confirm': '退回待办',
