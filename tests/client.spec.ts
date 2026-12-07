@@ -1940,26 +1940,25 @@ describe('client half', () => {
     const stop = createClient().stream(onChange, onGap)
     const es = EventSourceMock.instances.at(-1)!
 
-    // First hello establishes the baseline revision — never a gap.
+    // First hello reconciles unconditionally (issue #111: a startup refresh
+    // that failed before this hello had no other retry path).
     es.dispatch('hello', { revision: 5 })
-    expect(onGap).not.toHaveBeenCalled()
+    expect(onGap).toHaveBeenCalledTimes(1)
     // In-order change (5 → 6): the normal path — onChange only, no onGap.
     es.dispatch('change', { revision: 6, kind: 'task-updated', tasks: [] })
     expect(onChange).toHaveBeenCalledTimes(1)
-    expect(onGap).not.toHaveBeenCalled()
+    expect(onGap).toHaveBeenCalledTimes(1)
     // Duplicate frame (6 again): revision did not advance by 1 → gap.
     es.dispatch('change', { revision: 6, kind: 'task-updated', tasks: [] })
-    expect(onGap).toHaveBeenCalledTimes(1)
+    expect(onGap).toHaveBeenCalledTimes(2)
     // Regressed frame (6 → 4): gap again.
     es.dispatch('change', { revision: 4, kind: 'task-updated', tasks: [] })
-    expect(onGap).toHaveBeenCalledTimes(2)
-    expect(onChange).toHaveBeenCalledTimes(3)
-    // Reconnect hello at the SAME revision: nothing missed → stays quiet.
-    es.dispatch('hello', { revision: 4 })
-    expect(onGap).toHaveBeenCalledTimes(2)
-    // Reconnect hello after missed frames (4 → 9): gap → full refetch.
-    es.dispatch('hello', { revision: 9 })
     expect(onGap).toHaveBeenCalledTimes(3)
+    expect(onChange).toHaveBeenCalledTimes(3)
+    // Reconnect hello: every hello reconciles (same revision still refetches —
+    // cheap local GET, and the only reliable recovery entry on reconnect).
+    es.dispatch('hello', { revision: 4 })
+    expect(onGap).toHaveBeenCalledTimes(4)
     // Disposing the subscription closes the stream.
     stop()
     expect(es.closed).toBe(true)
@@ -1989,29 +1988,113 @@ describe('client half', () => {
     const es = EventSourceMock.instances.at(-1)!
     await waitFor(() => stateFetches === 1)
 
-    // Reconnect hello echoing the current revision: nothing was missed —
-    // the controller does NOT refetch.
+    // Reconnect hello echoes the current revision: still reconciles — every
+    // hello is a full-refetch entry now (issue #111 recovery path).
     es.dispatch('hello', { revision: 3 })
+    await waitFor(() => stateFetches === 2)
     await new Promise(r => setTimeout(r, 30))
-    expect(stateFetches).toBe(1)
+    expect(stateFetches).toBe(2)
 
     // In-order change frame: exactly ONE refetch lands (no gap duplicate).
     revision = 4
     es.dispatch('change', { revision: 4, kind: 'task-updated', tasks: [] })
-    await waitFor(() => stateFetches === 2)
+    await waitFor(() => stateFetches === 3)
     await new Promise(r => setTimeout(r, 30))
-    expect(stateFetches).toBe(2)
+    expect(stateFetches).toBe(3)
     expect(controller.getSnapshot().ledger.revision).toBe(4)
 
     // Duplicate frame (revision did not advance): the gap path fires — one
     // deduped (in-flight) reconciliation refetch, not a storm.
     es.dispatch('change', { revision: 4, kind: 'task-updated', tasks: [] })
-    await waitFor(() => stateFetches === 3)
+    await waitFor(() => stateFetches === 4)
     await new Promise(r => setTimeout(r, 30))
-    expect(stateFetches).toBe(3)
+    expect(stateFetches).toBe(4)
 
     controller.dispose()
     expect(es.closed).toBe(true)
+  })
+
+  it('issue #111：启动时 workspaces 拉取失败，hello 触发补拉后恢复列表', async () => {
+    localStorage.clear()
+    let stateFetches = 0
+    let wsFailures = 0
+    const dynFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/dsh-taskboard/state') {
+        stateFetches += 1
+        return new Response(JSON.stringify({ ok: true, value: { schemaVersion: 1, revision: 1, tasks: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (path === '/dsh-taskboard/workspaces') {
+        // First attempt fails (host route not ready during the startup race);
+        // every later attempt succeeds.
+        if (wsFailures === 0) { wsFailures += 1; throw new TypeError('Failed to fetch') }
+        return new Response(JSON.stringify({ ok: true, value: [{ id: 'ws-a', path: '/p/a', title: 'A', sessionCount: 0 }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      throw new Error(`unexpected fetch ${path}`)
+    })
+    vi.stubGlobal('fetch', dynFetch)
+    vi.stubGlobal('EventSource', EventSourceMock as unknown as typeof EventSource)
+    const { createClient } = await import('../src/client/api.ts')
+    const { BoardController } = await import('../src/client/controller.ts')
+    const controller = new BoardController(createClient())
+    controller.start()
+    const es = EventSourceMock.instances.at(-1)!
+    await waitFor(() => stateFetches === 1)
+    await new Promise(r => setTimeout(r, 30))
+    // The failed startup fetch left the list empty.
+    expect(controller.getSnapshot().workspaces).toEqual([])
+
+    // First hello (revision baseline): unconditional onGap → recovery refetch.
+    es.dispatch('hello', { revision: 1 })
+    await waitFor(() => controller.getSnapshot().workspaces.length === 1)
+    expect(controller.getSnapshot().workspaces[0]!.title).toBe('A')
+
+    controller.dispose()
+  })
+
+  it('issue #111：workspaces 持续为空时自愈重拉有界（1.5s × 20），dispose 清理', async () => {
+    localStorage.clear()
+    vi.useFakeTimers()
+    try {
+      let wsFetches = 0
+      const dynFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input)
+        if (path === '/dsh-taskboard/state') {
+          return new Response(JSON.stringify({ ok: true, value: { schemaVersion: 1, revision: 1, tasks: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        if (path === '/dsh-taskboard/workspaces') {
+          wsFetches += 1
+          return new Response(JSON.stringify({ ok: true, value: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      })
+      vi.stubGlobal('fetch', dynFetch)
+      vi.stubGlobal('EventSource', EventSourceMock as unknown as typeof EventSource)
+      const { createClient } = await import('../src/client/api.ts')
+      const { BoardController } = await import('../src/client/controller.ts')
+      const controller = new BoardController(createClient())
+      controller.start()
+      await vi.advanceTimersByTimeAsync(10)
+      const initial = wsFetches
+
+      // Empty-but-valid list: heal retries every 1.5s…
+      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(wsFetches).toBe(initial + 2)
+
+      // …but the loop is bounded at 20 attempts total.
+      for (let i = 0; i < 30; i++) await vi.advanceTimersByTimeAsync(1500)
+      expect(wsFetches).toBe(initial + 20)
+
+      // dispose() stops any pending retry.
+      controller.dispose()
+      const before = wsFetches
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(wsFetches).toBe(before)
+    } finally {
+      vi.useRealTimers()
+      localStorage.clear()
+    }
   })
 
   it('编辑模式不预选部署默认 preset：任务自身的 preset 选择不被改写', async () => {

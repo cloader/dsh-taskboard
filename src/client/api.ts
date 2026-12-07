@@ -233,7 +233,11 @@ export function createClient(): TaskboardClient {
       const hello = (event: MessageEvent): void => {
         let payload: { revision: number }
         try { payload = JSON.parse(event.data) as { revision: number } } catch { return } // malformed frame → ignore
-        if (revision !== undefined && payload.revision !== revision) onGap()
+        // Unconditional: the startup hello fires while `revision` is still
+        // undefined, and a refresh failing in that window (issue #111) used
+        // to leave no retry path at all. Every hello (connect or EventSource
+        // reconnect) now reconciles with a full refetch — one cheap local GET.
+        onGap()
         revision = payload.revision
       }
       const change = (event: MessageEvent): void => {
