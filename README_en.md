@@ -259,6 +259,10 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ## Changelog
 
+### 0.10.3
+
+- **Fix an empty workspace list after board startup**. A failed startup fetch no longer leaves the workspace list empty forever: cards stop falling back to hex-id names and the create-task workspace dropdown stays populated. Every SSE connect/reconnect triggers a full reconciliation refetch, and an empty list self-heals with bounded retries (1.5s × 20). [#111](https://github.com/cloader/dsh-taskboard/issues/111)
+
 ### 0.10.2
 
 - **Archived session recovery**. Choose **Restore and open** when opening an archived session from a task card or task details to return to the original conversation. [#108](https://github.com/cloader/dsh-taskboard/issues/108)
