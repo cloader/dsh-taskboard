@@ -139,6 +139,8 @@ export class BoardController {
   private closeRequester: (() => void) | undefined
   private disposeStream: (() => void) | undefined
   private refreshInFlight: Promise<void> | undefined
+  private healTimer: ReturnType<typeof setTimeout> | undefined
+  private healAttempts = 0
   /** Newest change-frame revision seen on the SSE stream (S16 refresh chase). */
   private seenRevision: number | undefined
   private sessionJumper: SessionJumper | undefined
@@ -250,14 +252,36 @@ export class BoardController {
         this.setState({ error: error instanceof Error ? error.message : String(error) })
       } finally {
         this.refreshInFlight = undefined
+        this.scheduleWorkspaceHeal()
       }
     })()
     return this.refreshInFlight
   }
 
+  /**
+   * Issue #111 self-heal: a startup refresh whose `/workspaces` fetch failed
+   * (host route not ready yet, transient abort) used to strand the board on
+   * an empty workspace list forever — hex-id names on cards and an empty
+   * workspace dropdown, until a lucky full page reload. Any refresh that
+   * still leaves the list empty now schedules bounded retries (1.5s × 20);
+   * the first successful load clears the loop.
+   */
+  private scheduleWorkspaceHeal(): void {
+    if (this.healTimer !== undefined) { clearTimeout(this.healTimer); this.healTimer = undefined }
+    if (this.disposed) return
+    if (this.state.workspaces.length > 0) {
+      this.healAttempts = 0
+      return
+    }
+    if (this.healAttempts >= 20) return
+    this.healAttempts++
+    this.healTimer = setTimeout(() => { void this.refresh() }, 1_500)
+  }
+
   /** Stop everything. */
   dispose(): void {
     this.disposed = true
+    if (this.healTimer !== undefined) { clearTimeout(this.healTimer); this.healTimer = undefined }
     this.disposeStream?.()
     this.subscribers.clear()
   }
