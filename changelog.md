@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+### 0.10.3 — 2026-12-07
+
+- **修复看板启动后工作区列表为空**。客户端启动首拉 `/workspaces` 失败（宿主路由未就绪、瞬时中断等）时，工作区列表可能永久为空：卡片上的工作区名显示为十六进制短 ID，新建任务的「工作区」下拉为空，只能整页刷新碰运气。修复后每次 SSE 连接/重连的 hello 事件都触发一次全量补拉，列表仍为空时按 1.5s × 20 次有界自愈重拉，拿到即停。 [#111](https://github.com/cloader/dsh-taskboard/issues/111)
+
+**English**
+
+- **Fix an empty workspace list after board startup**. When the client's startup fetch of `/workspaces` failed (host route not ready yet, transient abort), the workspace list could stay empty forever: cards fell back to hex-id names and the create-task workspace dropdown was empty until a lucky full page reload. Every SSE connect/reconnect hello now triggers a full reconciliation refetch, and an empty list self-heals with bounded retries (1.5s × 20) that stop on the first success. [#111](https://github.com/cloader/dsh-taskboard/issues/111)
+
 ### 0.10.2 — 2026-12-02
 
 - **恢复归档会话**。从任务卡片或任务详情打开已归档的会话时，确认框提供「恢复并打开」和「取消」。确认后打开原聊天记录。 [#108](https://github.com/cloader/dsh-taskboard/issues/108)

@@ -267,6 +267,10 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 
 ## 升级日志
 
+### 0.10.3
+
+- **修复看板启动后工作区列表为空**。启动首拉项目列表失败时不再永久为空：卡片工作区名不再显示为十六进制短 ID、新建任务的「工作区」下拉不再为空；SSE 每次连接/重连都会全量补拉，列表为空时按 1.5s × 20 次有界自愈。 [#111](https://github.com/cloader/dsh-taskboard/issues/111)
+
 ### 0.10.2
 
 - **恢复归档会话**。从任务卡片或任务详情打开已归档的会话时，选择「恢复并打开」即可回到原聊天记录。 [#108](https://github.com/cloader/dsh-taskboard/issues/108)
