@@ -73,10 +73,28 @@ export function apply(ctx: Context): void {
   // taskboard_list/get until the scheduler catchup tick or the first
   // GET /state happened to load the file (review P0). Failed loads reject the
   // startup barrier so tools, routes, and cleanup cannot accept an empty board.
+  let activeScheduler: SchedulerService | undefined
+  let disposeStoreWatch: (() => void) | undefined
+  let disposedPlugin = false
   const storeReady = storage.ready().then(() => store.load())
-  void storeReady.then(() => assets.cleanup(store.assetReferences())).catch(error => {
+  void storeReady.then(() => {
+    if (disposedPlugin) return
+    disposeStoreWatch = store.watch({
+      onExternalChange: () => {
+        void activeScheduler?.tick().catch(error => {
+          console.error('[dsh-taskboard] external-change scheduler tick failed:', error)
+        })
+      },
+    })
+    return assets.cleanup(store.assetReferences())
+  }).catch(error => {
     console.warn(`[dsh-taskboard] storage startup/asset cleanup failed (${storage.directory()}):`, error)
   })
+  ctx.effect(() => () => {
+    disposedPlugin = true
+    disposeStoreWatch?.()
+    disposeStoreWatch = undefined
+  }, 'dsh-taskboard: ledger watch')
   const now = () => Date.now()
   // Global execution concurrency cap (DSH_TASKBOARD_MAX_CONCURRENT overrides).
   const deploymentMaxConcurrent = Math.max(1, Number.parseInt(process.env.DSH_TASKBOARD_MAX_CONCURRENT ?? '', 10) || DEFAULT_MAX_CONCURRENT)
@@ -147,6 +165,7 @@ export function apply(ctx: Context): void {
         throw new ToolError(ERR.notReady, 'workspace service is not ready; retry after host startup completes')
       }
       await storeReady
+      await store.syncFromDisk()
     },
   })
   ctx.effect(() => () => {
@@ -284,8 +303,12 @@ export function apply(ctx: Context): void {
       // browser open. It starts before the routes so queue clearing never
       // reports a successful no-op while the scheduler is unavailable.
       const scheduler = new SchedulerService({ store, execution, now, maxConcurrent, skipAfterMs, queueMaxAgeMs, dispatchIntervalMs })
+      activeScheduler = scheduler
       scheduler.start()
-      agentDisposers.push(() => scheduler.dispose())
+      agentDisposers.push(() => {
+        if (activeScheduler === scheduler) activeScheduler = undefined
+        scheduler.dispose()
+      })
 
       // /dsh-taskboard routes (the run action reaches the execution service).
       const externalSync = new ExternalSyncService({

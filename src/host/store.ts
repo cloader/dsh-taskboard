@@ -6,7 +6,8 @@
  *
  * @module dsh-taskboard/host/store
  */
-import { mkdir, open, readFile, readdir, rename } from 'node:fs/promises'
+import { watch as fsWatch, type FSWatcher } from 'node:fs'
+import { mkdir, open, readFile, readdir, rename, stat } from 'node:fs/promises'
 import { withLedgerWriteLock } from './ledger-lock.ts'
 import { applyHumanWaitingPatch } from '../shared/human-wait.ts'
 import { basename, dirname, join } from 'node:path'
@@ -40,6 +41,103 @@ export interface TaskStoreOptions {
   queue?: StorageQueue
 }
 
+/** Options for {@link TaskStore.watch}. */
+export interface TaskStoreWatchOptions {
+  /** Debounce window in ms for coalescing bursts of filesystem events (default 150). */
+  debounceMs?: number
+  /** Optional callback fired only when an external disk change actually updates memory. */
+  onExternalChange?: (change: LedgerChange) => void
+}
+
+interface FileSignature {
+  ino: number
+  size: number
+  mtimeMs: number
+}
+
+function sameSignature(a: FileSignature | undefined, b: FileSignature | undefined): boolean {
+  return a !== undefined && b !== undefined && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs
+}
+
+async function statSignature(file: string): Promise<FileSignature | undefined> {
+  try {
+    const info = await stat(file)
+    return { ino: info.ino, size: info.size, mtimeMs: info.mtimeMs }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+function parseAndNormalizeLedger(raw: string): TaskLedger {
+  const parsed = JSON.parse(raw) as TaskLedger
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)
+    || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || !Array.isArray(parsed.tasks)
+    || (parsed.schemaVersion !== undefined && parsed.schemaVersion !== LEDGER_SCHEMA_VERSION)) {
+    throw new Error('invalid ledger structure or unsupported schema version')
+  }
+  // S11: never expose broken records to path-building layers. Refuse
+  // the whole document: dropping entries would lose their image refs.
+  const plausible: TaskRecord[] = []
+  const ids = new Set<string>()
+  for (const entry of parsed.tasks as unknown[]) {
+    if (!isPlausibleTaskRecord(entry)) {
+      throw new Error('ledger contains an invalid task record')
+    }
+    const task = entry as TaskRecord
+    if (ids.has(task.id)) throw new Error('ledger contains duplicate task ids')
+    ids.add(task.id)
+    plausible.push(task)
+  }
+  const tasks = plausible
+  // Migration from pre-claim-field ledgers: an agent-held in_progress
+  // task carried its holder in updatedBy — backfill the explicit claim
+  // fields so the hold survives user edits (updatedBy is audit-only).
+  for (const task of tasks) {
+    try { applyHumanWaitingPatch(task, task) } catch {
+      delete task.waitingForHuman
+      delete task.waitingReason
+      console.warn('[dsh-taskboard] dropping invalid human-wait fields on load:', task.id)
+    }
+    if (task.external !== undefined) {
+      const external = normalizeExternalSource(task.external)
+      if (external === undefined) delete task.external
+      else task.external = external
+    }
+    if (task.status === 'in_progress' && task.claimedBy === undefined
+      && task.updatedBy?.kind === 'agent' && typeof task.updatedBy.sessionId === 'string') {
+      task.claimedBy = task.updatedBy.sessionId
+      task.claimedAt = task.updatedAt
+    }
+  }
+  let settings = undefined
+  if (parsed.settings !== undefined) {
+    try {
+      settings = asBoardSettings(parsed.settings)
+    } catch {
+      console.warn('[dsh-taskboard] dropping invalid board settings on load')
+    }
+  }
+  return {
+    schemaVersion: LEDGER_SCHEMA_VERSION,
+    revision: parsed.revision,
+    tasks,
+    ...(parsed.externalSync !== undefined ? { externalSync: normalizeExternalSyncRecords(parsed.externalSync) } : {}),
+    ...(settings !== undefined ? { settings } : {}),
+  }
+}
+
+function diffExternalTasks(previous: readonly TaskRecord[], next: readonly TaskRecord[]): TaskRecord[] {
+  const prevById = new Map<string, string>()
+  for (const task of previous) prevById.set(task.id, JSON.stringify(task))
+  const changed: TaskRecord[] = []
+  for (const task of next) {
+    const prev = prevById.get(task.id)
+    if (prev === undefined || prev !== JSON.stringify(task)) changed.push(task)
+  }
+  return changed
+}
+
 /**
  * The durable ledger. All mutations run through {@link mutate}, which:
  * validates the resulting document, bumps the global revision, persists
@@ -53,11 +151,17 @@ export class TaskStore {
   private readonly storageQueue?: StorageQueue
   private ledger: TaskLedger = emptyLedger()
   private readonly subscribers = new Set<(change: LedgerChange) => void>()
+  private readonly externalListeners = new Set<(change: LedgerChange) => void>()
   private queue: Promise<unknown> = Promise.resolve()
   private loaded = false
   private loadPromise: Promise<void> | undefined
   private loadFailure?: Error
   private hasReadLedger = false
+  private diskSignature?: FileSignature
+  private watcher?: FSWatcher
+  private watchTimer?: ReturnType<typeof setTimeout>
+  private watchCount = 0
+  private watchDebounceMs = 150
 
   /** @param options - file location. */
   constructor(options: TaskStoreOptions) {
@@ -96,7 +200,11 @@ export class TaskStore {
   }
 
   /** Switch future writes after a prepared migration commits. */
-  setLocation(file: string): void { this.file = file }
+  setLocation(file: string): void {
+    this.file = file
+    this.diskSignature = undefined
+    if (this.watchCount > 0) this.restartWatcher()
+  }
 
   /** Serialize one operation with every TaskStore in this host for this file. */
   private inProcessWriteLane<T>(file: string, run: () => Promise<T>): Promise<T> {
@@ -137,64 +245,12 @@ export class TaskStore {
         }
         if (this.hasReadLedger) throw new Error('previously loaded ledger is now missing')
         this.ledger = emptyLedger()
+        this.diskSignature = undefined
         this.loaded = true
         return
       }
-      const parsed = JSON.parse(raw) as TaskLedger
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)
-        || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || !Array.isArray(parsed.tasks)
-        || (parsed.schemaVersion !== undefined && parsed.schemaVersion !== LEDGER_SCHEMA_VERSION)) {
-        throw new Error('invalid ledger structure or unsupported schema version')
-      }
-      // S11: never expose broken records to path-building layers. Refuse
-      // the whole document: dropping entries would lose their image refs.
-      const plausible: TaskRecord[] = []
-      const ids = new Set<string>()
-      for (const entry of parsed.tasks as unknown[]) {
-        if (!isPlausibleTaskRecord(entry)) {
-          throw new Error('ledger contains an invalid task record')
-        }
-        const task = entry as TaskRecord
-        if (ids.has(task.id)) throw new Error('ledger contains duplicate task ids')
-        ids.add(task.id)
-        plausible.push(task)
-      }
-      const tasks = plausible
-      // Migration from pre-claim-field ledgers: an agent-held in_progress
-      // task carried its holder in updatedBy — backfill the explicit claim
-      // fields so the hold survives user edits (updatedBy is audit-only).
-      for (const task of tasks) {
-        try { applyHumanWaitingPatch(task, task) } catch {
-          delete task.waitingForHuman
-          delete task.waitingReason
-          console.warn('[dsh-taskboard] dropping invalid human-wait fields on load:', task.id)
-        }
-        if (task.external !== undefined) {
-          const external = normalizeExternalSource(task.external)
-          if (external === undefined) delete task.external
-          else task.external = external
-        }
-        if (task.status === 'in_progress' && task.claimedBy === undefined
-          && task.updatedBy?.kind === 'agent' && typeof task.updatedBy.sessionId === 'string') {
-          task.claimedBy = task.updatedBy.sessionId
-          task.claimedAt = task.updatedAt
-        }
-      }
-      let settings = undefined
-      if (parsed.settings !== undefined) {
-        try {
-          settings = asBoardSettings(parsed.settings)
-        } catch {
-          console.warn('[dsh-taskboard] dropping invalid board settings on load')
-        }
-      }
-      this.ledger = {
-        schemaVersion: LEDGER_SCHEMA_VERSION,
-        revision: parsed.revision,
-        tasks,
-        ...(parsed.externalSync !== undefined ? { externalSync: normalizeExternalSyncRecords(parsed.externalSync) } : {}),
-        ...(settings !== undefined ? { settings } : {}),
-      }
+      this.ledger = parseAndNormalizeLedger(raw)
+      this.diskSignature = await statSignature(this.file)
       this.hasReadLedger = true
       this.loaded = true
     } catch (error) {
@@ -270,6 +326,7 @@ export class TaskStore {
         for (const task of changed) pruneExecutions(task)
         draft.revision += 1
         await persistAtomic(file, JSON.stringify(draft))
+        this.diskSignature = await statSignature(file)
         this.hasReadLedger = true
         this.ledger = draft
         const change: LedgerChange = { revision: draft.revision, tasks: changed, kind }
@@ -286,6 +343,132 @@ export class TaskStore {
     }
     if (this.storageQueue !== undefined) return this.storageQueue.run(run)
     return (this.queue = this.queue.then(run, run)) as ReturnType<typeof run>
+  }
+
+  /**
+   * Check whether another process replaced the ledger file on disk since our
+   * last read/write; if so, reload under the cross-process lock and broadcast
+   * a `ledger-replaced` change to SSE subscribers and external watchers.
+   *
+   * Self-writes record their post-rename stat signature inside `mutate()`, so
+   * they short-circuit at `stat()` without locking, parsing, or double-broadcasting.
+   */
+  async syncFromDisk(): Promise<boolean> {
+    this.assertReadable()
+    if (!this.loaded) {
+      await this.load()
+      return false
+    }
+    const fastSig = await statSignature(this.file)
+    if (fastSig === undefined || sameSignature(fastSig, this.diskSignature)) return false
+
+    const run = async (): Promise<boolean> => {
+      this.assertReadable()
+      const file = this.file
+      return this.inProcessWriteLane(file, async () => withLedgerWriteLock(file, async () => {
+        const liveSig = await statSignature(file)
+        if (liveSig === undefined || sameSignature(liveSig, this.diskSignature)) return false
+        let nextLedger: TaskLedger
+        try {
+          const raw = await readFile(file, 'utf8')
+          nextLedger = parseAndNormalizeLedger(raw)
+        } catch (error) {
+          console.warn('[dsh-taskboard] ignoring unreadable external ledger update:', error)
+          return false
+        }
+        this.diskSignature = liveSig
+        if (nextLedger.revision === this.ledger.revision
+          && JSON.stringify(nextLedger) === JSON.stringify(this.ledger)) {
+          return false
+        }
+        const changedTasks = diffExternalTasks(this.ledger.tasks, nextLedger.tasks)
+        this.ledger = nextLedger
+        this.hasReadLedger = true
+        const change: LedgerChange = {
+          revision: nextLedger.revision,
+          tasks: changedTasks,
+          kind: 'ledger-replaced',
+        }
+        for (const fn of this.subscribers) {
+          try {
+            fn(change)
+          } catch { /* subscriber errors never abort external sync */ }
+        }
+        for (const fn of this.externalListeners) {
+          try {
+            fn(change)
+          } catch { /* listener errors never abort external sync */ }
+        }
+        return true
+      }))
+    }
+    if (this.storageQueue !== undefined) return this.storageQueue.run(run)
+    return (this.queue = this.queue.then(run, run)) as Promise<boolean>
+  }
+
+  /**
+   * Watch the ledger's parent directory for atomic external updates and
+   * automatically invoke {@link syncFromDisk} (debounced). Watching the parent
+   * directory survives atomic `temp -> rename` inode replacements on macOS/Linux.
+   */
+  watch(options?: TaskStoreWatchOptions): () => void {
+    const debounceMs = Math.max(20, options?.debounceMs ?? 150)
+    if (options?.onExternalChange !== undefined) {
+      this.externalListeners.add(options.onExternalChange)
+    }
+    this.watchCount += 1
+    if (this.watchCount === 1) {
+      this.watchDebounceMs = debounceMs
+      this.restartWatcher()
+    } else if (debounceMs < this.watchDebounceMs) {
+      this.watchDebounceMs = debounceMs
+    }
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      if (options?.onExternalChange !== undefined) {
+        this.externalListeners.delete(options.onExternalChange)
+      }
+      this.watchCount = Math.max(0, this.watchCount - 1)
+      if (this.watchCount === 0) this.stopWatcher()
+    }
+  }
+
+  private stopWatcher(): void {
+    if (this.watchTimer !== undefined) {
+      clearTimeout(this.watchTimer)
+      this.watchTimer = undefined
+    }
+    if (this.watcher !== undefined) {
+      try { this.watcher.close() } catch { /* best effort */ }
+      this.watcher = undefined
+    }
+  }
+
+  private restartWatcher(): void {
+    this.stopWatcher()
+    const targetName = basename(this.file)
+    const dir = dirname(this.file)
+    try {
+      const watcher = fsWatch(dir, { persistent: false }, (_eventType, filename) => {
+        if (filename !== null && filename !== undefined && String(filename) !== targetName) return
+        if (this.watchTimer !== undefined) clearTimeout(this.watchTimer)
+        this.watchTimer = setTimeout(() => {
+          this.watchTimer = undefined
+          void this.syncFromDisk().catch(error => {
+            console.warn('[dsh-taskboard] external ledger watch sync failed:', error)
+          })
+        }, this.watchDebounceMs)
+        this.watchTimer.unref?.()
+      })
+      watcher.on('error', error => {
+        console.warn('[dsh-taskboard] ledger directory watcher error:', error)
+      })
+      this.watcher = watcher
+    } catch (error) {
+      console.warn('[dsh-taskboard] unable to watch ledger directory; falling back to periodic sync:', error)
+    }
   }
 
   /**

@@ -467,7 +467,8 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           return
         }
         if (pathname === `${ROUTE_PREFIX}/state`) {
-          await store.load()
+          if (typeof store.syncFromDisk === 'function') await store.syncFromDisk()
+          else await store.load()
           const ledger = store.snapshot()
           const excludeDone = url.searchParams.get('excludeDone') === 'true' || url.searchParams.get('excludeDone') === '1'
           const doneCount = ledger.tasks.filter(t => t.status === 'done' && t.trashedAt === undefined).length

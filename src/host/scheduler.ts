@@ -127,10 +127,10 @@ export class SchedulerService {
   }
 
   private async tickOnce(): Promise<void> {
-    // Load once before reading: snapshot() does not trigger a load, and the
-    // scheduler may be the first consumer after a host restart (otherwise it
-    // would tick over an empty ledger until something else loads it).
-    await this.deps.store.load()
+    // Sync from disk before reading: picks up initial startup state as well as
+    // any cards written externally by another process (even if fs.watch misses).
+    if (typeof this.deps.store.syncFromDisk === 'function') await this.deps.store.syncFromDisk()
+    else await this.deps.store.load()
     const now = this.deps.now()
     const ledger: TaskLedger = this.deps.store.snapshot()
     for (const task of ledger.tasks) {
@@ -309,7 +309,8 @@ export class SchedulerService {
 
   /** Drop every currently queued entry in one durable mutation; dispatching work is untouched. */
   async clearQueue(): Promise<number> {
-    await this.deps.store.load()
+    if (typeof this.deps.store.syncFromDisk === 'function') await this.deps.store.syncFromDisk()
+    else await this.deps.store.load()
     let cleared = 0
     const now = this.deps.now()
     await this.deps.store.mutate('task-updated', ledger => {
