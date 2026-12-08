@@ -11,6 +11,10 @@ export interface LedgerLockOptions {
   retryMs?: number
 }
 
+export class LedgerLockTimeoutError extends Error {
+  constructor(file: string) { super('timed out waiting for task ledger lock: ' + file) }
+}
+
 /** Only ESRCH establishes that a process is dead; EPERM is not evidence. */
 function ownerState(token: string): 'alive' | 'dead' | 'unknown' | 'legacy' {
   const match = /^([1-9]\d*):\d+:[a-z0-9]+$/.exec(token)
@@ -104,7 +108,7 @@ export async function withLedgerWriteLock<T>(file: string, run: () => Promise<T>
       // not enter a replacement owner's critical section.
       release(lock, owner)
     }
-    if (Date.now() >= deadline) throw new Error('timed out waiting for task ledger lock: ' + file)
+    if (Date.now() >= deadline) throw new LedgerLockTimeoutError(file)
     await new Promise<void>(resolve => setTimeout(resolve, options.retryMs ?? 25))
   }
 }

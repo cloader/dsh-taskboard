@@ -10,13 +10,14 @@ import { emptyLedger, type TaskRecord } from '../src/shared/protocol.ts'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof fs>()
-  return { ...actual, readFile: vi.fn(actual.readFile) }
+  return { ...actual, readFile: vi.fn(actual.readFile), stat: vi.fn(actual.stat) }
 })
 
 const dirs: string[] = []
 afterEach(async () => {
   vi.restoreAllMocks()
   vi.mocked(fs.readFile).mockClear()
+  vi.mocked(fs.stat).mockClear()
   for (const dir of dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true })
 })
 
@@ -45,6 +46,92 @@ async function fixture() {
 }
 
 describe('ledger recovery protection (#84)', () => {
+  it('loads and subsequently syncs a valid ledger when the startup stat fails', async () => {
+    const f = await fixture()
+    await fs.writeFile(f.file, JSON.stringify({ ...emptyLedger(), revision: 1, tasks: [task()] }))
+    vi.mocked(fs.stat).mockRejectedValueOnce(Object.assign(new Error('stat busy'), { code: 'EBUSY' }))
+    await f.store.load()
+    expect(f.store.get(task().id)).toBeDefined()
+    expect(f.store.loadError()).toBeUndefined()
+    const events: string[] = []
+    f.store.subscribe(change => events.push(change.kind))
+    expect(await f.store.syncFromDisk()).toBe(false)
+    expect(events).toEqual([])
+    await f.store.mutate('settings-updated', () => [])
+    expect(f.store.snapshot().revision).toBe(2)
+  })
+
+  it('continues mutations when the reload stat fails without broadcasting an external change', async () => {
+    const f = await fixture()
+    await fs.writeFile(f.file, JSON.stringify({ ...emptyLedger(), revision: 1, tasks: [task()] }))
+    await f.store.load()
+    const events: string[] = []
+    f.store.subscribe(change => events.push(change.kind))
+    vi.mocked(fs.stat).mockRejectedValueOnce(Object.assign(new Error('stat busy'), { code: 'EBUSY' }))
+    await f.store.mutate('settings-updated', () => [])
+    expect(f.store.snapshot().revision).toBe(2)
+    expect(f.store.loadError()).toBeUndefined()
+    expect(events).toEqual(['settings-updated'])
+    await f.store.mutate('settings-updated', () => [])
+    expect(f.store.snapshot().revision).toBe(3)
+  })
+
+  it('still blocks writes if the ledger read fails after a failed stat', async () => {
+    const f = await fixture()
+    const original = JSON.stringify({ ...emptyLedger(), revision: 1, tasks: [task()] })
+    await fs.writeFile(f.file, original)
+    vi.mocked(fs.stat).mockRejectedValueOnce(Object.assign(new Error('stat busy'), { code: 'EBUSY' }))
+    const failure = Object.assign(new Error('read denied'), { code: 'EACCES' })
+    vi.mocked(fs.readFile).mockRejectedValueOnce(failure)
+    await expect(f.store.load()).rejects.toMatchObject({ cause: failure })
+    await expect(f.store.mutate('settings-updated', () => [])).rejects.toThrow('taskboard_ledger_unavailable')
+    expect(await fs.readFile(f.file, 'utf8')).toBe(original)
+  })
+
+  it('still reports an external update when the reload signature is unavailable', async () => {
+    const f = await fixture()
+    await fs.writeFile(f.file, JSON.stringify({ ...emptyLedger(), revision: 1 }))
+    await f.store.load()
+    const external = new TaskStore({ file: f.file })
+    const added = task()
+    await external.mutate('task-created', ledger => { ledger.tasks.push(added); return [added] })
+    const events: string[] = []
+    f.store.subscribe(change => events.push(change.kind))
+    vi.mocked(fs.stat).mockRejectedValueOnce(Object.assign(new Error('stat busy'), { code: 'EBUSY' }))
+    await f.store.mutate('settings-updated', () => undefined)
+    expect(f.store.get(added.id)).toBeDefined()
+    expect(events).toEqual(['ledger-replaced'])
+  })
+
+  it('keeps a committed mutation successful if its post-write signature cannot be read', async () => {
+    const f = await fixture()
+    await f.store.load()
+    const real = await vi.importActual<typeof fs>('node:fs/promises')
+    vi.mocked(fs.stat).mockImplementationOnce(real.stat).mockRejectedValueOnce(new Error('stat unavailable'))
+    const saved = task()
+    const result = await f.store.mutate('task-created', ledger => { ledger.tasks.push(saved); return [saved] })
+    expect(result.ledger.tasks).toHaveLength(1)
+    expect(JSON.parse(await real.readFile(f.file, 'utf8')).tasks).toHaveLength(1)
+    expect(f.store.get(saved.id)).toBeDefined()
+  })
+
+  it('detects a ledger replaced during the startup read', async () => {
+    const f = await fixture()
+    await fs.writeFile(f.file, JSON.stringify({ ...emptyLedger(), revision: 1 }))
+    const real = await vi.importActual<typeof fs>('node:fs/promises')
+    vi.mocked(fs.readFile).mockImplementationOnce((async (...args: Parameters<typeof fs.readFile>) => {
+      const raw = await real.readFile(...args)
+      const replacement = `${f.file}.replacement`
+      await real.writeFile(replacement, JSON.stringify({ ...emptyLedger(), revision: 2, tasks: [task()] }))
+      await real.rename(replacement, f.file)
+      return raw
+    }) as typeof fs.readFile)
+    await f.store.load()
+    expect(f.store.snapshot().revision).toBe(1)
+    expect(await f.store.syncFromDisk()).toBe(true)
+    expect(f.store.get(task().id)).toBeDefined()
+  })
+
   it('keeps damaged bytes and old attachments across writes, migration, and repeated restarts', async () => {
     const f = await fixture()
     const asset = await f.assets.put(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]))

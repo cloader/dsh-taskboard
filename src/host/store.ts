@@ -8,7 +8,7 @@
  */
 import { watch as fsWatch, type FSWatcher } from 'node:fs'
 import { mkdir, open, readFile, readdir, rename, stat } from 'node:fs/promises'
-import { withLedgerWriteLock } from './ledger-lock.ts'
+import { LedgerLockTimeoutError, withLedgerWriteLock } from './ledger-lock.ts'
 import { applyHumanWaitingPatch } from '../shared/human-wait.ts'
 import { basename, dirname, join } from 'node:path'
 import {
@@ -158,6 +158,8 @@ export class TaskStore {
   private loadFailure?: Error
   private hasReadLedger = false
   private diskSignature?: FileSignature
+  private failedSignature?: FileSignature
+  private failedRetryAt = 0
   private watcher?: FSWatcher
   private watchTimer?: ReturnType<typeof setTimeout>
   private watchCount = 0
@@ -203,6 +205,7 @@ export class TaskStore {
   setLocation(file: string): void {
     this.file = file
     this.diskSignature = undefined
+    this.failedSignature = undefined
     if (this.watchCount > 0) this.restartWatcher()
   }
 
@@ -229,7 +232,15 @@ export class TaskStore {
   private async loadOnce(): Promise<void> {
     try {
       let raw: string
+      let signature: FileSignature | undefined
       try {
+        // Stat before reading: if an atomic replacement races with the read,
+        // the old signature forces the next sync to examine the new file.
+        try { signature = await statSignature(this.file) } catch {
+          // A signature is only a cache hint; a readable ledger can still be
+          // loaded, and an unknown signature forces a later disk sync.
+          signature = undefined
+        }
         raw = await readFile(this.file, 'utf8')
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -250,7 +261,7 @@ export class TaskStore {
         return
       }
       this.ledger = parseAndNormalizeLedger(raw)
-      this.diskSignature = await statSignature(this.file)
+      this.diskSignature = signature
       this.hasReadLedger = true
       this.loaded = true
     } catch (error) {
@@ -286,6 +297,22 @@ export class TaskStore {
     return () => this.subscribers.delete(fn)
   }
 
+  private notifyExternal(previous: TaskLedger): boolean {
+    if (JSON.stringify(previous) === JSON.stringify(this.ledger)) return false
+    const change: LedgerChange = {
+      revision: this.ledger.revision,
+      tasks: diffExternalTasks(previous.tasks, this.ledger.tasks),
+      kind: 'ledger-replaced',
+    }
+    for (const fn of this.subscribers) {
+      try { fn(change) } catch { /* subscriber errors never abort sync */ }
+    }
+    for (const fn of this.externalListeners) {
+      try { fn(change) } catch { /* listener errors never abort sync */ }
+    }
+    return true
+  }
+
   /**
    * Write a timestamped backup copy of the current ledger next to the live
    * file (import-replace safety, 0.4.0). Never throws the caller's flow —
@@ -319,14 +346,22 @@ export class TaskStore {
         // A different TaskStore may have committed while this instance waited.
         // Reload under the lock: a cached-revision check before it leaves a
         // TOCTOU window in which two writers emit the same next revision.
+        const previous = this.ledger
+        const previousSignature = this.diskSignature
         await this.reload()
+        if (!sameSignature(previousSignature, this.diskSignature)) this.notifyExternal(previous)
         const draft: TaskLedger = structuredClone(this.ledger)
         const changed = mutator(draft)
         if (changed === undefined) return { ledger: deepFreeze(structuredClone(this.ledger)), changed: [] }
         for (const task of changed) pruneExecutions(task)
         draft.revision += 1
         await persistAtomic(file, JSON.stringify(draft))
-        this.diskSignature = await statSignature(file)
+        try { this.diskSignature = await statSignature(file) } catch {
+          // The atomic write already committed; a failed optimization must not
+          // turn it into a reported failure and invite a duplicate retry.
+          this.diskSignature = undefined
+        }
+        this.failedSignature = undefined
         this.hasReadLedger = true
         this.ledger = draft
         const change: LedgerChange = { revision: draft.revision, tasks: changed, kind }
@@ -359,48 +394,47 @@ export class TaskStore {
       await this.load()
       return false
     }
-    const fastSig = await statSignature(this.file)
+    let fastSig: FileSignature | undefined
+    try { fastSig = await statSignature(this.file) } catch (error) {
+      console.warn('[dsh-taskboard] unable to stat external ledger update:', error)
+      if (this.watchCount > 0) this.scheduleWatchSync(1_000)
+      return false
+    }
     if (fastSig === undefined || sameSignature(fastSig, this.diskSignature)) return false
+    if (sameSignature(fastSig, this.failedSignature) && Date.now() < this.failedRetryAt) return false
 
     const run = async (): Promise<boolean> => {
       this.assertReadable()
       const file = this.file
-      return this.inProcessWriteLane(file, async () => withLedgerWriteLock(file, async () => {
+      try { return await this.inProcessWriteLane(file, async () => withLedgerWriteLock(file, async () => {
         const liveSig = await statSignature(file)
         if (liveSig === undefined || sameSignature(liveSig, this.diskSignature)) return false
+        if (sameSignature(liveSig, this.failedSignature) && Date.now() < this.failedRetryAt) return false
         let nextLedger: TaskLedger
         try {
           const raw = await readFile(file, 'utf8')
           nextLedger = parseAndNormalizeLedger(raw)
         } catch (error) {
           console.warn('[dsh-taskboard] ignoring unreadable external ledger update:', error)
+          this.failedSignature = liveSig
+          this.failedRetryAt = Date.now() + 1_000
+          if (this.watchCount > 0) this.scheduleWatchSync(1_000)
           return false
         }
         this.diskSignature = liveSig
-        if (nextLedger.revision === this.ledger.revision
-          && JSON.stringify(nextLedger) === JSON.stringify(this.ledger)) {
-          return false
-        }
-        const changedTasks = diffExternalTasks(this.ledger.tasks, nextLedger.tasks)
+        this.failedSignature = undefined
+        const previous = this.ledger
         this.ledger = nextLedger
         this.hasReadLedger = true
-        const change: LedgerChange = {
-          revision: nextLedger.revision,
-          tasks: changedTasks,
-          kind: 'ledger-replaced',
+        return this.notifyExternal(previous)
+      }, { timeoutMs: 300 })) } catch (error) {
+        if (!(error instanceof LedgerLockTimeoutError)) {
+          console.warn('[dsh-taskboard] unable to sync external ledger update:', error)
         }
-        for (const fn of this.subscribers) {
-          try {
-            fn(change)
-          } catch { /* subscriber errors never abort external sync */ }
-        }
-        for (const fn of this.externalListeners) {
-          try {
-            fn(change)
-          } catch { /* listener errors never abort external sync */ }
-        }
-        return true
-      }))
+        // Retry even when no further filesystem event arrives.
+        if (this.watchCount > 0) this.scheduleWatchSync(1_000)
+        return false
+      }
     }
     if (this.storageQueue !== undefined) return this.storageQueue.run(run)
     return (this.queue = this.queue.then(run, run)) as Promise<boolean>
@@ -453,14 +487,7 @@ export class TaskStore {
     try {
       const watcher = fsWatch(dir, { persistent: false }, (_eventType, filename) => {
         if (filename !== null && filename !== undefined && String(filename) !== targetName) return
-        if (this.watchTimer !== undefined) clearTimeout(this.watchTimer)
-        this.watchTimer = setTimeout(() => {
-          this.watchTimer = undefined
-          void this.syncFromDisk().catch(error => {
-            console.warn('[dsh-taskboard] external ledger watch sync failed:', error)
-          })
-        }, this.watchDebounceMs)
-        this.watchTimer.unref?.()
+        this.scheduleWatchSync(this.watchDebounceMs)
       })
       watcher.on('error', error => {
         console.warn('[dsh-taskboard] ledger directory watcher error:', error)
@@ -469,6 +496,17 @@ export class TaskStore {
     } catch (error) {
       console.warn('[dsh-taskboard] unable to watch ledger directory; falling back to periodic sync:', error)
     }
+  }
+
+  private scheduleWatchSync(delay: number): void {
+    if (this.watchTimer !== undefined) clearTimeout(this.watchTimer)
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = undefined
+      void this.syncFromDisk().catch(error => {
+        console.warn('[dsh-taskboard] external ledger watch sync failed:', error)
+      })
+    }, delay)
+    this.watchTimer.unref?.()
   }
 
   /**

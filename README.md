@@ -15,7 +15,7 @@ DeepSeek Harness 的**任务看板插件**：人建卡、agent 认领执行、�
 - **执行**：手动、一次性定时或 cron 定期执行（host 侧调度，浏览器关了照跑）；定时任务可选择复用当前项目的已有会话；定期任务可选择每轮回到待办，或保留待验收并自动新建下一轮待办卡
 - **Git Worktree 隔离**：每次执行独立 worktree + 任务分支（分支命名可按看板预设或任务级自定义，0.9.11），验收时一键合并；并列多仓库工作区整区镜像隔离（0.6.3）；非 git 项目自动降级
 - **验收效率**：DoD 验收清单（agent 勾选附证据）、结构化执行报告（摘要/改动文件/自验/产物/风险）、看板内 diff 查看器
-- **实时看板**：SSE 实时刷新、五列流转、筛选排序持久化、JSON 导入导出、任务模板
+- **实时看板**：SSE 实时刷新、五列流转、筛选排序持久化、JSON 导入导出、任务模板；其他进程通过 `TaskStore` 写入的台账变更可自动同步，无需重启 DSH（0.10.4）
 - **外部任务同步**：禅道按项目或执行/迭代同步缺陷、需求和任务，以及 TAPD 缺陷、需求、任务；按处理人导入，支持定时同步、项目映射和冲突保护。配置说明见下文「外部任务同步」。
 
 **零配置**：安装即用——无需 Token、无需 API Key、无需额外服务或数据库。
@@ -266,6 +266,10 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 接口依据：[项目需求](https://www.zentao.net/book/api/692.html)、[执行需求](https://www.zentao.net/book/api/693.html)、[项目下执行清单](https://www.zentao.net/book/api/710.html)、[执行任务](https://www.zentao.net/book/api/715.html)。
 
 ## 升级日志
+
+### 0.10.4
+
+- **外部台账热更新**：其他进程通过 `TaskStore` 写入的任务会同步到运行中的看板、Agent 工具和调度器，无需重启 DSH；读取异常时保留最近一次有效快照，并在锁竞争或临时读取失败后重试（[#114](https://github.com/cloader/dsh-taskboard/pull/114)，感谢 [@monkey-sking](https://github.com/monkey-sking) 的贡献）。
 
 ### 0.10.3
 

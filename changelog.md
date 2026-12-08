@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+### 0.10.4 — 2026-12-08
+
+- **外部台账热更新**：其他进程通过 `TaskStore` 写入任务后，运行中的看板、Agent 工具和调度器可自动读取变更，无需重启 DSH；看板通过 SSE 更新，定时任务可由调度器发现。处理启动读取与文件替换并发、写入前重载通知、锁竞争和临时读取错误，保留最近一次有效快照，并在异常后重试（[#114](https://github.com/cloader/dsh-taskboard/pull/114)）。感谢 [@monkey-sking](https://github.com/monkey-sking) 的贡献。
+
+**English**
+
+- **External ledger hot reload**: tasks written by another process through `TaskStore` are picked up by the live board, agent tools and scheduler without restarting DSH. The board refreshes over SSE, and the scheduler discovers scheduled tasks. Startup read races, notifications during write-side reloads, lock contention and temporary read errors are handled while retaining the last valid snapshot and retrying after failures ([#114](https://github.com/cloader/dsh-taskboard/pull/114)). Thanks to [@monkey-sking](https://github.com/monkey-sking) for the contribution.
+
 ### 0.10.3 — 2026-12-07
 
 - **修复看板启动后工作区列表为空**。客户端启动首拉 `/workspaces` 失败（宿主路由未就绪、瞬时中断等）时，工作区列表可能永久为空：卡片上的工作区名显示为十六进制短 ID，新建任务的「工作区」下拉为空，只能整页刷新碰运气。修复后每次 SSE 连接/重连的 hello 事件都触发一次全量补拉，列表仍为空时按 1.5s × 20 次有界自愈重拉，拿到即停。 [#111](https://github.com/cloader/dsh-taskboard/issues/111)

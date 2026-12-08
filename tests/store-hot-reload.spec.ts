@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -39,6 +39,67 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
 }
 
 describe('TaskStore external ledger hot-reload', () => {
+  it('publishes an external update discovered by a no-op mutation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taskboard-noop-'))
+    const file = join(dir, 'dsh-taskboard.json')
+    const host = new TaskStore({ file })
+    const external = new TaskStore({ file })
+    await host.load()
+    const changes: LedgerChange[] = []
+    const events: LedgerChange[] = []
+    host.subscribe(change => changes.push(change))
+    const dispose = host.watch({ onExternalChange: change => events.push(change) })
+    try {
+      const added = task('external-noop')
+      await external.mutate('task-created', ledger => { ledger.tasks.push(added); return [added] })
+      await host.mutate('task-updated', () => undefined)
+      expect(host.get(added.id)).toBeDefined()
+      expect(changes.map(change => change.kind)).toEqual(['ledger-replaced'])
+      expect(events).toHaveLength(1)
+      expect(await host.syncFromDisk()).toBe(false)
+    } finally { dispose() }
+  })
+
+  it('returns the last good snapshot promptly when an external writer holds the lock', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taskboard-locked-'))
+    const file = join(dir, 'dsh-taskboard.json')
+    const host = new TaskStore({ file })
+    await host.load()
+    const old = task('old')
+    await host.mutate('task-created', ledger => { ledger.tasks.push(old); return [old] })
+    const next = { ...host.snapshot(), revision: 2, tasks: [old, task('new')] }
+    await writeFile(file, JSON.stringify(next))
+    await mkdir(file + '.lock')
+    await writeFile(join(file + '.lock', `owner-${process.pid}-1-test`), '')
+    try {
+      const started = Date.now()
+      expect(await host.syncFromDisk()).toBe(false)
+      expect(Date.now() - started).toBeLessThan(2_000)
+      expect(host.get('new')).toBeUndefined()
+    } finally { await rm(file + '.lock', { recursive: true, force: true }) }
+    expect(await host.syncFromDisk()).toBe(true)
+    expect(host.get('new')).toBeDefined()
+  })
+
+  it('throttles repeated parsing of a damaged file and retries a repaired file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'taskboard-throttle-'))
+    const file = join(dir, 'dsh-taskboard.json')
+    const host = new TaskStore({ file })
+    await host.load()
+    const seed = task('safe')
+    await host.mutate('task-created', ledger => { ledger.tasks.push(seed); return [seed] })
+    const good = JSON.stringify(host.snapshot())
+    await writeFile(file, '{ broken')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await host.syncFromDisk()).toBe(false)
+      expect(await host.syncFromDisk()).toBe(false)
+      expect(warn).toHaveBeenCalledTimes(1)
+      await writeFile(file, good)
+      expect(await host.syncFromDisk()).toBe(false)
+      expect(host.get(seed.id)).toBeDefined()
+    } finally { warn.mockRestore() }
+  })
   it('syncFromDisk picks up external writes, updates snapshot, and broadcasts ledger-replaced once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'taskboard-hot-'))
     const file = join(dir, 'dsh-taskboard.json')

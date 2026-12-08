@@ -15,7 +15,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 - **Execution**: manual, one-shot scheduled, or host-side periodic cron runs (keep running when the browser closes); scheduled tasks can reuse an existing session in the selected project; periodic tasks can return to todo each round or keep a review record while creating the next todo card
 - **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); non-git projects fall back automatically
 - **Efficient acceptance**: DoD acceptance checklists (agent checks items off with evidence), structured execution reports (summary / changed files / checks / artifacts / risks), in-board diff viewer
-- **Live board**: SSE real-time refresh, five-column flow, persisted filters & sorting, JSON import/export, task templates
+- **Live board**: SSE real-time refresh, five-column flow, persisted filters & sorting, JSON import/export and task templates; ledger changes written by other processes through `TaskStore` sync without restarting DSH (0.10.4)
 - **External task sync**: ZenTao project/execution Bugs, Stories and Tasks, plus TAPD Bugs/Stories/Tasks, with assignee filtering, polling, project mapping and conflict protection. See External task sync below.
 
 **Zero configuration**: install and it works — no tokens, no API keys, no extra services or databases.
@@ -258,6 +258,10 @@ Credentials remain in the host-only plaintext `dsh-taskboard-external.json` unde
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.10.4
+
+- **External ledger hot reload**: changes written by another process through `TaskStore` are picked up by the live board, agent tools and scheduler without restarting DSH. The last valid snapshot remains available during read errors, with retries after lock contention or temporary read failures ([#114](https://github.com/cloader/dsh-taskboard/pull/114)). Thanks to [@monkey-sking](https://github.com/monkey-sking) for the contribution.
 
 ### 0.10.3
 
