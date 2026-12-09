@@ -2,13 +2,26 @@ import type { ExternalConfig } from '../shared/external.ts'
 import { ExternalProviderRegistry } from './external-provider.ts'
 import { ZentaoProvider } from './zentao.ts'
 import { TapdProvider } from './tapd.ts'
+import { JiraProvider } from './jira-provider.ts'
+import type { JiraClient } from './jira-client.ts'
 
 const validateNumericProjects = (config: ExternalConfig) => {
   if (config.mappings.some(m => !/^\d+$/.test(m.projectId))) throw new Error('provider requires numeric project IDs')
 }
 
+/**
+ * The Jira provider factory.
+ *
+ * Jira is not created from an ExternalConfig the way the other providers
+ * are: its credential lives in the harness credential seam and its site in
+ * the plugin's own connection file, so the client comes from the connection
+ * service instead. The factory is injected for that reason — the registry
+ * stays platform-neutral and the sync engine learns nothing about Jira.
+ */
+export type JiraClientFactory = () => Promise<JiraClient | undefined>
+
 /** Add new providers here; synchronization and UI consume descriptors without platform branches. */
-export function createBuiltinProviders(): ExternalProviderRegistry {
+export function createBuiltinProviders(jiraClient?: JiraClientFactory): ExternalProviderRegistry {
   return new ExternalProviderRegistry().register({
     descriptor: { id: 'zentao', name: 'ZenTao', scopeLabel: 'ext.projectId', defaultBaseUrl: '',
       settingsFields: [{ key: 'requestIntervalMs', label: 'ext.requestInterval', defaultValue: '200' }],
@@ -27,7 +40,7 @@ export function createBuiltinProviders(): ExternalProviderRegistry {
     descriptor: { id: 'tapd', name: 'TAPD', scopeLabel: 'ext.projectId', defaultBaseUrl: 'https://api.tapd.cn',
       authModes: [
         { id: 'basic', label: 'Basic Auth', fields: [{ key: 'apiUser', label: 'ext.apiUser' }, { key: 'apiPassword', label: 'ext.apiPassword' }] },
-        { id: 'bearer', label: 'Bearer Token', fields: [{ key: 'accessToken', label: 'Access Token' }] },
+        { id: 'bearer', label: 'Bearer Token', fields: [{ key: 'accessToken', label: 'ext.accessToken' }] },
       ],
       settingsFields: [
         { key: 'companyId', label: 'ext.companyId', defaultValue: '' },
@@ -42,5 +55,21 @@ export function createBuiltinProviders(): ExternalProviderRegistry {
       if (config.authMode === 'basic' && config.credentials.apiUser?.includes(':')) throw new Error('API username cannot contain a colon')
     },
     create: config => new TapdProvider(config),
+  }).register({
+    descriptor: { id: 'jira', name: 'Jira', scopeLabel: 'ext.jiraProjectKey', defaultBaseUrl: '',
+      authModes: [
+        { id: 'token', label: 'ext.jiraApiToken', fields: [{ key: 'email', label: 'ext.jiraAccountEmail', secret: false }, { key: 'token', label: 'ext.jiraApiToken' }] },
+      ],
+      capabilities: { itemTypes: ['issue'], projectDiscovery: true, accountDiscovery: true, pagination: 'cursor', incremental: false } },
+    validate: config => {
+      if (config.mappings.some(m => !/^[A-Za-z][A-Za-z0-9_]*$/.test(m.projectId))) {
+        throw new Error('Jira mapping IDs must be project keys, e.g. ENG')
+      }
+    },
+    create: async () => {
+      const client = await jiraClient?.()
+      if (client === undefined) throw new Error('Jira is not connected')
+      return new JiraProvider(client)
+    },
   })
 }

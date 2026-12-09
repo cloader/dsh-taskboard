@@ -1,6 +1,8 @@
 import { archiveTaskSessions } from './archive-sessions.ts'
 import { assertNotReferenced, dependenciesEnabled, dependencyError, gateEnabled, referencingTasks, validateDependencies } from '../shared/dependencies.ts'
 import { applyHumanWaitingPatch } from '../shared/human-wait.ts'
+import type { ExternalSyncService } from './external-sync.ts'
+import type { JiraConnectionService } from './jira-connection.ts'
 /**
  * /dsh-taskboard routes on the shared DSH webserver: a JSON API for the
  * GUI's human operations (create/update/move/comment/delete — actor `user`,
@@ -79,7 +81,9 @@ export type RoutesWorkspaceFace = WorkspaceFace
 
 /** Options. */
 export interface TaskboardRoutesOptions {
-  externalSync?: import('./external-sync.ts').ExternalSyncService
+  externalSync?: ExternalSyncService
+  /** The Jira connection (site + credential); absent → 501 on the Jira routes. */
+  jira?: JiraConnectionService
   store: TaskStore
   workspaces: RoutesWorkspaceFace
   now: () => number
@@ -447,6 +451,11 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           json(res, { ok: true, value: await options.externalSync.status() })
           return
         }
+        if (pathname === `${ROUTE_PREFIX}/jira/status`) {
+          if (!options.jira) { res.writeHead(501); res.end(); return }
+          json(res, { ok: true, value: await options.jira.status() })
+          return
+        }
         if (pathname === `${ROUTE_PREFIX}/storage`) {
           if (options.storage === undefined) { res.writeHead(501); res.end(); return }
           json(res, { ok: true, value: await options.storage.status() })
@@ -712,6 +721,30 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           json(res, { ok: true, value })
         } catch (error) {
           const message = pathname === `${ROUTE_PREFIX}/external/test` ? 'Connection test failed. Check server, token and permissions.' : (error instanceof Error ? error.message : 'External sync failed')
+          json(res, { ok: false, error: { code: 'invalid_input', message } }, 400)
+        }
+        return
+      }
+
+      // The Jira connection: its own routes, separate from the external
+      // sync because the credential lives in the harness credential seam
+      // and the site in the plugin's own file — the sync engine never sees
+      // either.
+      if (pathname.startsWith(`${ROUTE_PREFIX}/jira`)) {
+        if (!options.jira) { res.writeHead(501); res.end(); return }
+        try {
+          let value: unknown = {}
+          if (pathname === `${ROUTE_PREFIX}/jira/status`) value = await options.jira.status()
+          else if (pathname === `${ROUTE_PREFIX}/jira/connect`) {
+            if (typeof body.siteUrl !== 'string' || typeof body.email !== 'string' || typeof body.token !== 'string') {
+              throw new Error('invalid Jira connection')
+            }
+            value = await options.jira.connect({ siteUrl: body.siteUrl, email: body.email, token: body.token })
+          } else if (pathname === `${ROUTE_PREFIX}/jira/disconnect`) value = await options.jira.disconnect()
+          else { res.writeHead(404); res.end(); return }
+          json(res, { ok: true, value })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Jira connection failed'
           json(res, { ok: false, error: { code: 'invalid_input', message } }, 400)
         }
         return

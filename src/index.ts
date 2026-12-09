@@ -31,6 +31,10 @@ import { dshHomePath } from './host/sdk.ts'
 import { TaskStore } from './host/store.ts'
 import { ExternalSyncService } from './host/external-sync.ts'
 import { createBuiltinProviders } from './host/external-providers.ts'
+import { JiraConnectionService } from './host/jira-connection.ts'
+import type { JiraCredentialStore } from './host/jira-credentials.ts'
+import { registerJiraTools } from './host/jira-tools.ts'
+import { JIRA_PROTOCOL, JIRA_PROTOCOL_SECTION_NAME, JIRA_PROTOCOL_SECTION_ORDER } from './host/jira-protocol-text.ts'
 import { TemplateStore } from './host/templates.ts'
 import { ExternalSessionSyncService } from './host/session-sync.ts'
 import { ERR, ToolError, registerTaskboardTools, workspaceFace, type WorkspaceFace } from './host/tools.ts'
@@ -172,6 +176,50 @@ export function apply(ctx: Context): void {
     for (const dispose of disposeTools.splice(0)) dispose()
   }, 'dsh-taskboard: tools')
 
+  // The Jira connection: its credential lives in the harness credential
+  // seam, its site in the plugin's own connection file. The seam is a
+  // service that may not be mounted (a composition without the credentials
+  // provider), so every access degrades to "not connected" instead of
+  // failing the host at startup.
+  const credentialStore = (): JiraCredentialStore | undefined => {
+    try {
+      return ctx.get('credentials') as JiraCredentialStore | undefined
+    } catch {
+      return undefined
+    }
+  }
+  const jiraConnection = new JiraConnectionService({
+    file: dshHomePath('dsh-taskboard-jira.json'),
+    credentials: {
+      resolve: async ref => credentialStore()?.resolve(ref),
+      readRecord: async key => credentialStore()?.readRecord(key),
+      modifyRecord: async (key, mutate) => credentialStore()?.modifyRecord(key, mutate),
+      deleteRecord: async key => credentialStore()?.deleteRecord(key)
+    }
+  })
+
+  // The Jira tools sit beside the taskboard tools: the board owns the card,
+  // Jira owns the issue, and an agent working a Jira-linked task needs both.
+  const disposeJiraTools = registerJiraTools(ctx, {
+    client: async () => {
+      const store = credentialStore()
+      if (store === undefined) return undefined
+      return jiraConnection.client()
+    }
+  })
+  ctx.effect(() => () => {
+    for (const dispose of disposeJiraTools.splice(0)) dispose()
+  }, 'dsh-taskboard: jira tools')
+
+  // The Jira discipline section: the read-first, single-attempt-write and
+  // untrusted-content rules an agent needs before it touches Jira.
+  const disposeJiraSection = ctx.systemPrompt.section({
+    name: JIRA_PROTOCOL_SECTION_NAME,
+    order: JIRA_PROTOCOL_SECTION_ORDER,
+    text: JIRA_PROTOCOL,
+  })
+  ctx.effect(() => disposeJiraSection, 'dsh-taskboard: jira protocol section')
+
   // Runtime services come and go with the workspace registry. Tool schemas
   // remain mounted and resolve this current service only when called.
   ctx.inject(['workspaceRegistry'], (wsCtx: Context) => {
@@ -311,10 +359,13 @@ export function apply(ctx: Context): void {
       })
 
       // /dsh-taskboard routes (the run action reaches the execution service).
+      // The Jira provider joins the registry with a client factory, so the
+      // sync engine stays platform-neutral while Jira issues can still
+      // import into the board.
       const externalSync = new ExternalSyncService({
         file: dshHomePath('dsh-taskboard-external.json'), store,
         workspaceExists: id => workspaces.get(id) !== undefined,
-        registry: createBuiltinProviders(),
+        registry: createBuiltinProviders(async () => jiraConnection.client()),
       })
       void storeReady.then(() => externalSync.start()).catch(error => {
         console.warn(`[dsh-taskboard] external sync startup skipped; storage unavailable (${storage.directory()}):`, error)
@@ -325,6 +376,7 @@ export function apply(ctx: Context): void {
         disposeRoutes = registerTaskboardRoutes(webCtx, {
           store,
           externalSync,
+          jira: jiraConnection,
           workspaces: workspaceFace(wsCtx.workspaceRegistry),
           now,
           maxConcurrent,

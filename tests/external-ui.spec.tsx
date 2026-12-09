@@ -71,7 +71,9 @@ describe('provider-driven external UI', () => {
     expect(panels[0]!.hidden).toBe(true); expect(panels[1]!.hidden).toBe(false)
     expect(host.querySelector('.dsh-atb-modal-foot')).toBeNull()
     await waitFor(() => panels[1]!.querySelector('select')?.value === 'zentao')
-    expect(panels[1]!.querySelectorAll('input[type=password]')).toHaveLength(1)
+    // Scoped to the external-sync section: the external tab also hosts the
+    // Jira connection panel, which has its own password field.
+    expect(panels[1]!.querySelectorAll('.dsh-atb-external input[type=password]')).toHaveLength(1)
     const auth = panels[1]!.querySelectorAll<HTMLSelectElement>('select')[1]!
     expect(auth.value).toBe('password'); expect(auth.querySelector('option[value=token]')).toBeNull()
     await choose(panels[1]!.querySelector<HTMLSelectElement>('select')!, 'tapd')
@@ -99,7 +101,7 @@ describe('provider-driven external UI', () => {
     }))
     const host = document.createElement('div'); document.body.append(host); root = createRoot(host)
     await act(async () => { root!.render(createElement(ExternalSyncPanel)) })
-    await waitFor(() => host.querySelectorAll('select')[0]?.querySelectorAll('option').length === 2)
+    await waitFor(() => host.querySelectorAll('select')[0]?.querySelectorAll('option').length === providers.length)
     const selects = () => [...host.querySelectorAll<HTMLSelectElement>('select')]
     await choose(selects()[0]!, 'tapd')
     expect(selects()[1]!.value).toBe('basic')
