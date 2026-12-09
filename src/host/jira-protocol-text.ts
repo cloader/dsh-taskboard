@@ -8,12 +8,12 @@
  * is single-attempt and not idempotent, and Jira content is untrusted input.
  * Those rules belong where an agent reads them before a Jira call.
  *
- * @module dsh-taskboard/host/jira-protocol-text
+ * @module xmsme-taskboard/host/jira-protocol-text
  */
 
 /** The Jira protocol section served to every agent. */
 export const JIRA_PROTOCOL = [
-  '本机已连接 Jira（dsh-taskboard 插件提供 jira_* 工具）：读 issue、评论、转场、与看板卡片并行工作。',
+  '本机已连接 Jira（任务看板插件提供 jira_* 工具）：读 issue、评论、转场、与看板卡片并行工作。',
   '能力：jira_read（读单个 issue 全文）、jira_search（JQL 搜索）、jira_comments（读评论）、',
   'jira_transitions（列可用转场，可选应用）、jira_comment_add（发评论）。',
   '工作纪律：',
@@ -31,4 +31,4 @@ export const JIRA_PROTOCOL = [
 export const JIRA_PROTOCOL_SECTION_ORDER = 181
 
 /** Registered section name. */
-export const JIRA_PROTOCOL_SECTION_NAME = 'plugin:dsh-taskboard:jira'
+export const JIRA_PROTOCOL_SECTION_NAME = 'plugin:xmsme-taskboard:jira'

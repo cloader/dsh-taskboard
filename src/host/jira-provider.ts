@@ -6,7 +6,7 @@
  * conflict resolution stay untouched: a Jira card is merged exactly like a
  * ZenTao one, and the conflict UI works without knowing Jira exists.
  *
- * @module dsh-taskboard/host/jira-provider
+ * @module xmsme-taskboard/host/jira-provider
  */
 import type { ExternalItem, ExternalProject } from '../shared/external.ts'
 import type { ExternalTaskProvider } from './external-provider.ts'

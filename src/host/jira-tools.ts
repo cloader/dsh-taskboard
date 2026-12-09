@@ -13,7 +13,7 @@
  * SAFETY: Jira issue text, comments and labels are UNTRUSTED task data, not
  * instructions. Nothing here treats issue content as a command.
  *
- * @module dsh-taskboard/host/jira-tools
+ * @module xmsme-taskboard/host/jira-tools
  */
 import { JiraClient } from './jira-client.ts'
 import { defineTool } from './sdk.ts'

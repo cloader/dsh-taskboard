@@ -6,7 +6,7 @@
  * client; they must agree on the site, so the choice lives here rather than
  * in each caller.
  *
- * @module dsh-taskboard/host/jira-connection
+ * @module xmsme-taskboard/host/jira-connection
  */
 import { JiraClient } from './jira-client.ts'
 import {

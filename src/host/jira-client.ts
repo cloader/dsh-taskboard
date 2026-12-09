@@ -5,7 +5,7 @@
  * this module, so the auth header, the version prefix, the error shape and
  * the pagination rules live in exactly one place.
  *
- * @module dsh-taskboard/host/jira-client
+ * @module xmsme-taskboard/host/jira-client
  */
 import { adfToMarkdown } from './jira-adf.ts'
 import {
