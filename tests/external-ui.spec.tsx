@@ -70,18 +70,20 @@ describe('provider-driven external UI', () => {
     await act(async () => { tabs[1]!.click() })
     expect(panels[0]!.hidden).toBe(true); expect(panels[1]!.hidden).toBe(false)
     expect(host.querySelector('.dsh-atb-modal-foot')).toBeNull()
-    await waitFor(() => panels[1]!.querySelector('select')?.value === 'zentao')
     // Scoped to the external-sync section: the external tab also hosts the
-    // Jira connection panel, which has its own password field.
-    expect(panels[1]!.querySelectorAll('.dsh-atb-external input[type=password]')).toHaveLength(1)
-    const auth = panels[1]!.querySelectorAll<HTMLSelectElement>('select')[1]!
+    // Jira connection and mapping panels, which have their own selects and
+    // a password field of their own.
+    const external = panels[1]!.querySelector<HTMLElement>('.dsh-atb-external')!
+    await waitFor(() => external.querySelector('select')?.value === 'zentao')
+    expect(external.querySelectorAll('input[type=password]')).toHaveLength(1)
+    const auth = external.querySelectorAll<HTMLSelectElement>('select')[1]!
     expect(auth.value).toBe('password'); expect(auth.querySelector('option[value=token]')).toBeNull()
-    await choose(panels[1]!.querySelector<HTMLSelectElement>('select')!, 'tapd')
+    await choose(external.querySelector<HTMLSelectElement>('select')!, 'tapd')
     await act(async () => { tabs[0]!.click() })
     expect(panels[0]!.querySelectorAll<HTMLElement>('.dsh-atb-mode-opt')[1]!.dataset.on).toBe('true')
     await act(async () => { tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
     expect(tabs[1]!.getAttribute('aria-selected')).toBe('true')
-    expect(panels[1]!.querySelector<HTMLSelectElement>('select')!.value).toBe('tapd')
+    expect(external.querySelector<HTMLSelectElement>('select')!.value).toBe('tapd')
   })
   it('renders auth fields and item types from descriptors, discovers projects, submits generic config', async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = []

@@ -15,16 +15,29 @@
 /** Cloud uses email + API token; Server/DC uses a username + PAT. */
 export type JiraAuthType = 'cloud' | 'server'
 
+/**
+ * How a deployment authenticates.
+ *
+ * `cloud` authenticates with an account email plus an API token (Basic).
+ * A Server/DC deployment may instead use a personal access token (Bearer,
+ * username-free) or a plain username + password (Basic) — many private
+ * installations disable personal access token creation, so the password
+ * path has to exist.
+ */
+export type JiraAuthMode = 'token' | 'password'
+
 /** The connected Jira site: where it lives and how to authenticate. */
 export type JiraSite = {
   /** Site URL without a trailing slash, e.g. https://team.atlassian.net. */
   siteUrl: string
   /** Account email (Cloud) or login name (Server/DC). */
   email: string
-  /** API token / PAT. Never leaves the host. */
+  /** The API token, PAT, or password. Never leaves the host. */
   apiToken: string
   /** Cloud for *.atlassian.net and *.jira.com, Server otherwise. */
   authType: JiraAuthType
+  /** How the secret above is used; Cloud is always `token`. */
+  authMode: JiraAuthMode
 }
 
 /** One Jira project (the board's project-mapping scope). */
@@ -148,11 +161,12 @@ export function jiraIssueUrl(siteUrl: string, key: string): string {
 }
 
 /**
- * The Authorization header for the deployment's auth type.
+ * The Authorization header for the deployment's auth type and mode.
  *
- * Cloud always uses Basic (email + API token). Server/DC uses a Bearer PAT
- * when no account name was given, and Basic for a username/password pair —
- * a self-hosted PAT is username-free, so an empty account means Bearer.
+ * Cloud always uses Basic (email + API token). A Server/DC deployment
+ * uses a Bearer PAT when it has a username-free token, and Basic for a
+ * username paired with a PAT or a password — a self-hosted PAT is
+ * username-free, so an empty account with a token means Bearer.
  */
 export function jiraAuthorization(site: JiraSite): string {
   if (site.authType === 'server' && !site.email) {

@@ -84,6 +84,24 @@ export interface TaskboardRoutesOptions {
   externalSync?: ExternalSyncService
   /** The Jira connection (site + credential); absent → 501 on the Jira routes. */
   jira?: JiraConnectionService
+  /**
+   * Called after a card was created, so the board may give it a Jira issue.
+   *
+   * It runs after the card is committed, so a Jira failure never undoes
+   * the creation.
+   */
+  onTaskCreated?: (taskId: string) => void
+  /**
+   * Called when a card is accepted, so the board may report it to Jira.
+   *
+   * It runs BEFORE the card is marked done: a rejection from Jira must
+   * leave the card in review, because an unfinished issue may not be
+   * closed. It returns the failure reason, or undefined when the card may
+   * be accepted.
+   */
+  onTaskAccepted?: (taskId: string) => Promise<string | undefined>
+  /** Move the cards whose Jira issue moved on; absent → the route is a no-op. */
+  jiraReverseSync?: () => Promise<unknown>
   store: TaskStore
   workspaces: RoutesWorkspaceFace
   now: () => number
@@ -735,12 +753,31 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         try {
           let value: unknown = {}
           if (pathname === `${ROUTE_PREFIX}/jira/status`) value = await options.jira.status()
-          else if (pathname === `${ROUTE_PREFIX}/jira/connect`) {
-            if (typeof body.siteUrl !== 'string' || typeof body.email !== 'string' || typeof body.token !== 'string') {
-              throw new Error('invalid Jira connection')
-            }
-            value = await options.jira.connect({ siteUrl: body.siteUrl, email: body.email, token: body.token })
+          else if (pathname === `${ROUTE_PREFIX}/jira/mapping`) {
+            // The mapping lives in the board settings, so it merges into
+            // them instead of replacing the whole object.
+            const next = asBoardSettings({
+              ...options.store.snapshot().settings,
+              jiraTargets: body.jiraTargets,
+              jiraTransitions: body.jiraTransitions
+            })
+            await options.store.mutate('settings-updated', ledger => {
+              ledger.settings = next
+              return []
+            })
+            value = next
+          } else if (pathname === `${ROUTE_PREFIX}/jira/connect`) {
+            if (typeof body.siteUrl !== 'string') throw new Error('invalid Jira connection')
+            const authMode = body.authMode === 'password' ? 'password' : 'token'
+            value = await options.jira.connect({
+              siteUrl: body.siteUrl,
+              ...(typeof body.email === 'string' ? { email: body.email } : {}),
+              ...(typeof body.token === 'string' ? { token: body.token } : {}),
+              ...(typeof body.password === 'string' ? { password: body.password } : {}),
+              authMode
+            })
           } else if (pathname === `${ROUTE_PREFIX}/jira/disconnect`) value = await options.jira.disconnect()
+          else if (pathname === `${ROUTE_PREFIX}/jira/reverse-sync`) value = await options.jiraReverseSync?.()
           else { res.writeHead(404); res.end(); return }
           json(res, { ok: true, value })
         } catch (error) {
@@ -848,6 +885,9 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             ledger.tasks.push(task)
             return [task]
           })
+          // The card is on the board now; the Jira issue is created after
+          // that, so a Jira failure cannot undo the creation.
+          options.onTaskCreated?.(task.id)
           json(res, { ok: true, value: summarize(task) }, 201)
         } catch (error) {
           const f = toFail(error)
@@ -966,6 +1006,16 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             const archiveSessions = body.archiveSessions === true
             if (ifVersion === undefined || ifVersion === null) throw new Error('Error: version_conflict: ifVersion required')
             const to = asStatus(status)
+            // The acceptance is the board's moment of truth, and Jira has to
+            // agree with it: the issue behind the card is closed and the
+            // completion report is posted BEFORE the card leaves review. A
+            // Jira failure leaves the card in review with the reason on it.
+            if (to === 'done' && options.onTaskAccepted !== undefined) {
+              const rejection = await options.onTaskAccepted(id)
+              if (rejection !== undefined) {
+                throw new Error(`Error: jira_write_failed: ${rejection}`)
+              }
+            }
             let next: TaskRecord | undefined
             let beforeTask: TaskRecord | undefined
             await store.mutate('task-moved', ledger => {

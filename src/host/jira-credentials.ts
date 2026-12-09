@@ -37,6 +37,12 @@ export const JIRA_TOKEN_REF = 'JIRA_API_TOKEN'
 /** The account-email reference a user may set in the environment instead. */
 export const JIRA_EMAIL_REF = 'JIRA_EMAIL'
 
+/** The username reference for a Server/DC password login. */
+export const JIRA_USERNAME_REF = 'JIRA_USERNAME'
+
+/** The password reference for a Server/DC password login. */
+export const JIRA_PASSWORD_REF = 'JIRA_PASSWORD'
+
 /** A stored credential record, as the seam returns it. */
 export type CredentialRecord = { kind: string; payload?: unknown }
 
@@ -64,16 +70,20 @@ export type JiraConnection = {
   email: string
   /** Cloud or Server/DC, decided by the site host. */
   authType: 'cloud' | 'server'
+  /** How the secret is used; Cloud is always `token`. */
+  authMode: 'token' | 'password'
 }
 
-/** The stored record payload: the site's token and account. */
+/** The stored record payload: the site's secret and account. */
 type JiraCredentialPayload = {
-  /** The API token / PAT. */
+  /** The API token / PAT / password. */
   token: string
   /** The account email (Cloud) or login name (Server/DC). */
   email: string
   /** The site URL the credential belongs to. */
   siteUrl: string
+  /** How the secret is used; absent means `token`. */
+  authMode?: 'token' | 'password'
 }
 
 /** The persisted connection, without the secret. */
@@ -82,6 +92,7 @@ type StoredConnection = {
   siteUrl: string
   email: string
   authType: 'cloud' | 'server'
+  authMode?: 'token' | 'password'
 }
 
 /** Read the stored connection, or undefined when none was saved. */
@@ -99,7 +110,8 @@ export async function readConnection(file: string): Promise<JiraConnection | und
     return {
       siteUrl: parsed.siteUrl,
       email: parsed.email,
-      authType: parsed.authType === 'server' ? 'server' : 'cloud'
+      authType: parsed.authType === 'server' ? 'server' : 'cloud',
+      authMode: parsed.authMode === 'password' ? 'password' : 'token'
     }
   } catch {
     return undefined
@@ -113,17 +125,18 @@ export async function writeConnection(file: string, connection: JiraConnection):
     version: 1,
     siteUrl: connection.siteUrl,
     email: connection.email,
-    authType: connection.authType
+    authType: connection.authType,
+    authMode: connection.authMode
   }
   const temp = `${file}.tmp`
   await writeFile(temp, JSON.stringify(payload, null, 2), { mode: 0o600 })
   await rename(temp, file)
 }
 
-/** The token currently stored for this plugin's Jira credential. */
+/** The secret currently stored for this plugin's Jira credential. */
 export async function readStoredToken(
   store: JiraCredentialStore
-): Promise<{ token: string; email: string; siteUrl: string } | undefined> {
+): Promise<{ token: string; email: string; siteUrl: string; authMode: 'token' | 'password' } | undefined> {
   const record = await store.readRecord(JIRA_RECORD_KEY)
   if (record === undefined || record.kind !== 'grant') return undefined
   const payload = record.payload
@@ -133,24 +146,30 @@ export async function readStoredToken(
   return {
     token: value.token,
     email: typeof value.email === 'string' ? value.email : '',
-    siteUrl: typeof value.siteUrl === 'string' ? value.siteUrl : ''
+    siteUrl: typeof value.siteUrl === 'string' ? value.siteUrl : '',
+    authMode: value.authMode === 'password' ? 'password' : 'token'
   }
 }
 
 /**
- * Store the token for a site.
+ * Store the secret for a site.
  *
- * The record carries the site URL with it: a token belongs to the site that
+ * The record carries the site URL with it: a secret belongs to the site that
  * issued it, and a record that outlived a reconnection must not silently
  * authenticate against a different site.
  */
 export async function writeStoredToken(
   store: JiraCredentialStore,
-  value: { token: string; email: string; siteUrl: string }
+  value: { token: string; email: string; siteUrl: string; authMode?: 'token' | 'password' }
 ): Promise<void> {
   await store.modifyRecord(JIRA_RECORD_KEY, async () => ({
     kind: 'grant',
-    payload: { token: value.token, email: value.email, siteUrl: value.siteUrl } satisfies JiraCredentialPayload
+    payload: {
+      token: value.token,
+      email: value.email,
+      siteUrl: value.siteUrl,
+      authMode: value.authMode ?? 'token'
+    } satisfies JiraCredentialPayload
   }))
 }
 
@@ -160,7 +179,7 @@ export async function deleteStoredToken(store: JiraCredentialStore): Promise<voi
 }
 
 /**
- * The token to use: the stored record first, then the environment reference.
+ * The secret to use: the stored record first, then the environment reference.
  *
  * A stored value outranks the environment (the harness's own precedence), and
  * the stored record wins over the reference here for the same reason.
@@ -177,5 +196,27 @@ export async function resolveEmail(store: JiraCredentialStore): Promise<string |
   const stored = await readStoredToken(store)
   if (stored !== undefined && stored.email) return stored.email
   const resolved = await store.resolve(JIRA_EMAIL_REF)
+  return resolved?.value
+}
+
+/**
+ * The secret of a password login: the stored record first, then the
+ * environment references.
+ *
+ * A Server/DC deployment that disabled personal access tokens has no token
+ * to offer — the password is the only secret it accepts.
+ */
+export async function resolvePassword(store: JiraCredentialStore): Promise<string | undefined> {
+  const stored = await readStoredToken(store)
+  if (stored !== undefined && stored.authMode === 'password') return stored.token
+  const resolved = await store.resolve(JIRA_PASSWORD_REF)
+  return resolved?.value
+}
+
+/** The login name of a password login: the stored record first, then the environment. */
+export async function resolveUsername(store: JiraCredentialStore): Promise<string | undefined> {
+  const stored = await readStoredToken(store)
+  if (stored !== undefined && stored.authMode === 'password' && stored.email) return stored.email
+  const resolved = await store.resolve(JIRA_USERNAME_REF)
   return resolved?.value
 }

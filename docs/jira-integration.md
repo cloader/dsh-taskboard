@@ -1,8 +1,9 @@
 # dsh-taskboard 的 Jira 集成
 
-> 任务看板插件的 Jira 支持：Jira issue 导入看板，以及 agent 直接读写 Jira 的 `jira_*` 工具。
+> 任务看板插件的 Jira 支持：Jira issue 导入看板、看板卡片建 issue、验收写回 Jira，
+> 以及 agent 直接读写 Jira 的 `jira_*` 工具。
 
-本文档覆盖两部分：**看板侧**（把 Jira issue 同步成卡片）和 **agent 侧**（`jira_*` 工具）。
+本文档覆盖两部分：**看板侧**（看板与 Jira 的双向闭环）和 **agent 侧**（`jira_*` 工具）。
 
 ## 目录
 
@@ -29,7 +30,9 @@ dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 安装后重启 `dsh web`。Jira 集成**没有独立的侧边栏入口**——它的入口在设置里：
 
 ```text
-看板 → 🛠 设置 → 外部同步 → 上半部分的「Jira 连接」区块
+看板 → 🛠 设置 → 外部同步
+├── 上半部分：「Jira 连接」区块（连站点）
+└── 下半部分：「Jira 映射」面板（项目、issue 类型、状态列）
 ```
 
 > **升级提示**：如果你的版本报 `declares no dsh.bundle`，说明包没有声明 bundle，
@@ -38,7 +41,18 @@ dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 
 ## 配置 Jira 连接
 
-设置 → 外部同步 → 「Jira 连接」区块，填三项：
+设置 → 外部同步 → 「Jira 连接」区块，填站点地址和账号，再按部署类型选择登录方式。
+
+**部署类型自动判定**，不需要你选：
+
+| 站点地址 | 判定 | REST | 描述格式 |
+| --- | --- | --- | --- |
+| `*.atlassian.net`、`*.jira.com` | Cloud | v3 | ADF |
+| 其他（自建） | Server/DC | v2 | 纯文本 |
+
+两种部署的 REST 表面和凭据形态都不兼容，由用户手动指定只会换来一个不透明的 410 或 401。
+
+### Cloud：邮箱 + API Token
 
 | 字段 | 说明 |
 | --- | --- |
@@ -46,17 +60,27 @@ dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 | 账号邮箱 | Atlassian 账号邮箱 |
 | API Token | Atlassian 账号 → 设置 → Atlassian API Token → Create token |
 
+Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝，而不是发一次注定失败的请求。
+
+### Server/DC：PAT 或用户名密码
+
+自建部署默认走 **个人访问令牌（PAT）**：填站点地址和 PAT 即可，用户名可留空
+（留空表示 Bearer 认证，Jira Server 的 PAT 本身就是这样的形态）。
+
+**很多私有化部署在管理后台关掉了 PAT 创建**，这时候改用「用户名和密码」：
+
+| 字段 | 说明 |
+| --- | --- |
+| Jira 站点地址 | 如 `https://jira.internal.example` |
+| 登录方式 | 选「用户名和密码」 |
+| 用户名 | Jira 登录名 |
+| 密码 | Jira 密码 |
+
+用户名密码走 Basic 认证（`Base64(user:password)`），和 PAT 的 Bearer 是两条路。
+切换登录方式后，对应的密码框才出现。
+
 点「连接」后，插件会**先用这个凭据验证一次**（请求 `/myself`），验证通过才保存。
-验证失败不会写入任何凭据，错误信息会指出是账号、token 还是站点地址的问题。
-
-**部署类型自动判定**，不需要你选：
-
-| 站点地址 | 判定 | 认证 | REST | 描述格式 |
-| --- | --- | --- | --- | --- |
-| `*.atlassian.net`、`*.jira.com` | Cloud | email + token（Basic） | v3 | ADF |
-| 其他（自建） | Server/DC | PAT（Bearer） | v2 | 纯文本 |
-
-两种部署的 REST 表面和凭据形态都不兼容，由用户手动指定只会换来一个不透明的 410 或 401。
+验证失败不会写入任何凭据，错误信息会指出是账号、密钥还是站点地址的问题。
 
 ## 使用说明：看板侧
 
@@ -77,13 +101,53 @@ dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 - 已完成的 issue 不再新建卡片；已有卡片的标题/描述/紧急度按三方合并更新，
   与本地改动冲突时进冲突面板，由你决定采纳哪边
 
-### 同步是单向的
+### 看板 → Jira：新建卡片会建 issue
 
-看板 → Jira **不会**回写状态。你在看板里把卡片移列，不会改变 Jira 的工作流状态；
-Jira 里改了状态，同步后卡片上的「来源状态」会更新。
+在设置 → 外部同步 → **Jira 映射**里给每个工作区配好 Jira 项目后：
 
-如果你需要双向（看板转场回写 Jira），当前的 `jira_transitions` 工具可以由 agent 手动调用，
-但没有自动同步。
+- 新建的看板卡片会**自动建一个 Jira issue**，issue key 回写到卡片上
+- issue 的标题 = 卡片标题，正文 = 卡片描述 + 执行提示 + 验收清单
+- 卡片里的图片会作为**附件**上传到 issue
+- 新建的 issue **不指派人**——谁来做由 Jira 上的流程决定
+
+没配 Jira 映射的工作区不会建 issue，这是正常的配置状态，不会报错。
+
+### 看板 → Jira：验收通过会写回
+
+人在看板上把卡片从「待验收」拖到「已完成」时：
+
+1. 插件先在 issue 上**发一条完成评论**（含卡片标题、执行报告、PR 链接）
+2. 再按映射把 issue **转到对应的状态**
+
+评论先发、转场后做：万一转场失败，工作记录已经留在 issue 上了。
+
+**写回失败时卡片不会变成「已完成」**，而是留在「待验收」并显示错误原因——
+看板不会假装事情做完了。Jira 写操作是单次、不幂等的，失败后请先读 issue 确认状态，
+不要盲目重试。
+
+### 看板列 ↔ Jira 状态的映射
+
+同一个「Jira 映射」面板里给每个工作区配两列：
+
+| 看板列 | 用途 |
+| --- | --- |
+| `inReview` | issue 进入这个工作流状态时，看板卡片移到「待验收」 |
+| `done` | issue 进入这个工作流状态时，看板卡片可以「完成」 |
+
+映射用的是 **Jira 状态的显示名**（比如 `Ready for review`、`Done`），不是内部 id——
+id 不透明且每个部署都不一样。
+
+### Jira → 看板：拉取状态
+
+「Jira 映射」面板里的**「拉取 Jira 状态」**会读所有带 issue 的卡片，把它们的
+issue 状态和看板列对一下：
+
+- issue 到了 `inReview` 状态 → 正在做的卡片移到「待验收」
+- issue 到了 `done` 状态 → **只有已经在「待验收」的卡片**能移到「已完成」
+
+这条规则是刻意的：**看板的完成权在人手里**。Jira 的状态不能绕过人工验收，
+所以一个还在排队的卡片不会因为 Jira 变了状态就自己跳到「已完成」。
+人已经手动移过的卡片也不会被 Jira 拉回去。
 
 ## 使用说明：agent 侧
 
@@ -128,7 +192,7 @@ agent 有 5 个 Jira 工具，和 `taskboard_*` 并列：
 
 ## 凭据存放
 
-token 存在 **DSH 凭据仓库**（`ctx.credentials`），记录键 `xmsme-taskboard/jira`：
+密钥存在 **DSH 凭据仓库**（`ctx.credentials`），记录键 `xmsme-taskboard/jira`：
 
 ```yaml
 # ~/.dsh/.credentials.yaml
@@ -137,23 +201,31 @@ records:
   xmsme-taskboard/jira:
     kind: grant
     payload:
-      token: 你的 API Token
+      token: 你的 API Token 或密码
       email: you@example.com
       siteUrl: https://your-team.atlassian.net
+      authMode: token        # token | password
 ```
 
-站点地址与账号邮箱（非密文）另存在 `~/.dsh/dsh-taskboard-jira.json`。
+`authMode` 缺省按 `token` 处理。站点地址与账号（非密文）另存在
+`~/.dsh/dsh-taskboard-jira.json`。
+
+也可以完全用环境变量，不落盘：
+
+| 变量 | 用途 |
+| --- | --- |
+| `JIRA_API_TOKEN` | API Token / PAT |
+| `JIRA_EMAIL` | 账号邮箱（Cloud）或登录名（Server/DC） |
+| `JIRA_USERNAME` | 密码登录的用户名 |
+| `JIRA_PASSWORD` | 密码登录的密码 |
 
 为什么不自己存一份密文：DSH 已经有凭据仓库，插件再存一份就得自己实现加密，
-而且 token 的两份副本里删掉一份，另一份还留着。放在仓库里，用户在同一个地方
+而且密钥的两份副本里删掉一份，另一份还留着。放在仓库里，用户在同一个地方
 就能看到"配没配"、轮换后下一个请求就生效。
 
-token 不会回传到浏览器。
+密钥不会回传到浏览器。
 
 ## 已知限制
 
 - **只支持 Jira Cloud 与 Server/DC**；Jira Data Center 的部分旧版 REST 字段可能不同。
-- **不写回 Jira**：看板状态变更不会自动改 Jira 的工作流状态。
-- **不建 Jira issue**：只有读、转场、发评论；建 issue 需要人工在 Jira 里做。
-- **不贴附件**：CLI 和工具都没有 attach 子命令，交接时把 PR/MR 链接放进评论。
 - **单站点**：一次只连一个 Jira 站点（不同于 Orca 的多站点模型）。

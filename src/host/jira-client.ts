@@ -240,6 +240,24 @@ export class JiraClient {
     })
   }
 
+  /**
+   * The site's priorities.
+   *
+   * Jira identifies a priority by an opaque id, so a mapping that names a
+   * priority has to resolve it against the site's own list before it can
+   * set it.
+   */
+  async listPriorities(signal?: AbortSignal): Promise<Array<{ id: string; name: string }>> {
+    const response = jiraRecord(
+      await this.send(this.apiPath('/priority'), undefined, signal)
+    )
+    const rows = Array.isArray(response.values) ? response.values : []
+    return rows.map(row => {
+      const record = jiraRecord(row)
+      return { id: jiraString(record.id), name: jiraString(record.name, 'Priority') }
+    })
+  }
+
   /** Post a comment on an issue. */
   async addComment(key: string, body: string, signal?: AbortSignal): Promise<void> {
     await this.send(
@@ -278,6 +296,94 @@ export class JiraClient {
   private commentBody(body: string): unknown {
     if (this.site.authType === 'server') return body
     return { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: body }] }] }
+  }
+
+  /**
+   * Create an issue.
+   *
+   * The three required fields are the project, the issue type and the
+   * title; the description and the custom fields are optional. Cloud wants
+   * an ADF description, Server/DC a plain string.
+   */
+  async createIssue(
+    input: { projectId: string; issueTypeId: string; title: string; description?: string; fields?: Record<string, unknown> },
+    signal?: AbortSignal
+  ): Promise<{ id: string; key: string; url: string }> {
+    const fields: Record<string, unknown> = {
+      project: { id: input.projectId },
+      issuetype: { id: input.issueTypeId },
+      summary: input.title
+    }
+    if (input.description !== undefined && input.description.length > 0) {
+      fields.description = this.descriptionBody(input.description)
+    }
+    for (const [key, value] of Object.entries(input.fields ?? {})) {
+      if (value !== undefined && value !== null && value !== '') fields[key] = value
+    }
+    const created = await this.send<{ id: string; key: string }>(
+      this.apiPath('/issue'),
+      { method: 'POST', body: JSON.stringify({ fields }) },
+      signal
+    )
+    const key = jiraString(created.key)
+    return { id: jiraString(created.id), key, url: jiraIssueUrl(this.site.siteUrl, key) }
+  }
+
+  /**
+   * Upload one attachment to an issue.
+   *
+   * Jira answers 415 when the body is not a proper multipart form, so the
+   * boundary and the part headers are built here rather than handed to a
+   * platform helper whose framing differs between Node and Bun.
+   */
+  async uploadAttachment(
+    key: string,
+    file: { name: string; mime: string; bytes: Uint8Array },
+    signal?: AbortSignal
+  ): Promise<string | undefined> {
+    const boundary = `----xmsmeJira${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+    const head = new TextEncoder().encode(
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="${file.name.replace(/"/g, '')}"\r\n` +
+      `Content-Type: ${file.mime}\r\n\r\n`
+    )
+    const tail = new TextEncoder().encode(`\r\n--${boundary}--\r\n`)
+    const body = new Uint8Array(head.length + file.bytes.length + tail.length)
+    body.set(head, 0)
+    body.set(file.bytes, head.length)
+    body.set(tail, head.length + file.bytes.length)
+    const response = await this.transport(this.site.siteUrl + this.apiPath(`/issue/${encodeURIComponent(key)}/attachments`), {
+      method: 'POST',
+      headers: {
+        Authorization: jiraAuthorization(this.site),
+        Accept: 'application/json',
+        'User-Agent': JIRA_USER_AGENT,
+        // Jira rejects a form upload without this token header.
+        'X-Atlassian-Token': 'no-check',
+        'Content-Type': `multipart/form-data; boundary=${boundary}`
+      },
+      ...(signal === undefined ? {} : { signal })
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new JiraApiError(`Jira attachment upload failed (HTTP ${response.status})`, response.status)
+    }
+    const result = (await response.json()) as Array<{ content?: unknown }>
+    const first = result[0]
+    if (first === undefined) return undefined
+    const content = jiraRecord(first.content)
+    const links = jiraRecord(content._links)
+    return jiraString(links.webui) || undefined
+  }
+
+  /**
+   * The issue description in the deployment's own format.
+   *
+   * Cloud expects an ADF document; Server/DC a plain string.
+   */
+  private descriptionBody(text: string): unknown {
+    if (this.site.authType === 'server') return text
+    return { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
   }
 }
 

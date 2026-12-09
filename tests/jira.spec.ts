@@ -23,7 +23,8 @@ const cloudSite: JiraSite = {
   siteUrl: 'https://team.atlassian.net',
   email: 'alice@example.com',
   apiToken: 'cloud-token',
-  authType: 'cloud'
+  authType: 'cloud',
+  authMode: 'token'
 }
 
 const serverSite: JiraSite = {
@@ -31,7 +32,17 @@ const serverSite: JiraSite = {
   // A self-hosted PAT is username-free; the empty account means Bearer.
   email: '',
   apiToken: 'pat-token',
-  authType: 'server'
+  authType: 'server',
+  authMode: 'token'
+}
+
+/** A Server/DC site that signs in with a plain user name and password. */
+const passwordSite: JiraSite = {
+  siteUrl: 'https://jira.internal.example',
+  email: 'alice',
+  apiToken: 'secret-password',
+  authType: 'server',
+  authMode: 'password'
 }
 
 /** A Jira issue record as the REST API returns it. */
@@ -120,6 +131,12 @@ describe('Jira site identity', () => {
       `Basic ${Buffer.from('alice@example.com:cloud-token').toString('base64')}`
     )
     expect(jiraAuthorization(serverSite)).toBe('Bearer pat-token')
+  })
+
+  it('authenticates a Server/DC password login with Basic', () => {
+    expect(jiraAuthorization(passwordSite)).toBe(
+      `Basic ${Buffer.from('alice:secret-password').toString('base64')}`
+    )
   })
 
   it('builds a project-scoped JQL that Cloud accepts', () => {

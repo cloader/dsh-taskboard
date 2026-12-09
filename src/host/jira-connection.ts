@@ -15,7 +15,9 @@ import {
   readConnection,
   readStoredToken,
   resolveEmail,
+  resolvePassword,
   resolveToken,
+  resolveUsername,
   writeConnection,
   writeStoredToken,
   type JiraConnection
@@ -32,9 +34,11 @@ export type JiraConnectionStatus = {
   email?: string
   /** Cloud or Server/DC. */
   authType?: 'cloud' | 'server'
-  /** Whether a token is available, without revealing it. */
+  /** How the secret is used; Cloud is always `token`. */
+  authMode?: 'token' | 'password'
+  /** Whether a secret is available, without revealing it. */
   tokenPresent: boolean
-  /** Where the token comes from. */
+  /** Where the secret comes from. */
   tokenSource?: 'record' | 'environment' | 'none'
   /** The last error, if any. */
   error?: string
@@ -58,55 +62,79 @@ export class JiraConnectionService {
   /** The public connection state. */
   async status(): Promise<JiraConnectionStatus> {
     const connection = await readConnection(this.options.file)
-    const stored = await this.storedToken()
-    const token = await resolveToken(this.options.credentials)
-    const source: JiraConnectionStatus['tokenSource'] = stored !== undefined
+    const secret = await this.resolveSecret(connection)
+    const source: JiraConnectionStatus['tokenSource'] = await this.storedToken() !== undefined
       ? 'record'
-      : token !== undefined
+      : secret.value !== undefined
         ? 'environment'
         : 'none'
     return {
-      connected: connection !== undefined && token !== undefined,
+      connected: connection !== undefined && secret.value !== undefined,
       ...(connection === undefined
         ? {}
         : {
             siteUrl: connection.siteUrl,
             email: connection.email,
-            authType: connection.authType
+            authType: connection.authType,
+            authMode: connection.authMode
           }),
-      tokenPresent: token !== undefined,
+      tokenPresent: secret.value !== undefined,
       tokenSource: source
     }
   }
 
   /**
-   * Connect a site with a token.
+   * Connect a site.
    *
-   * The token is verified before it is stored: a credential that Jira
+   * The secret is verified before it is stored: a credential that Jira
    * rejects is not worth keeping, and the user learns immediately that the
-   * account, the token or the site URL is wrong.
+   * account, the secret or the site URL is wrong.
+   *
+   * Cloud always uses an account email plus an API token. A Server/DC
+   * deployment picks its own: a personal access token (username optional)
+   * or a username and password, for the installations that disabled token
+   * creation.
    */
-  async connect(input: { siteUrl: string; email: string; token: string }): Promise<JiraConnectionStatus> {
+  async connect(input: {
+    siteUrl: string
+    email?: string
+    token?: string
+    password?: string
+    authMode?: 'token' | 'password'
+  }): Promise<JiraConnectionStatus> {
     const siteUrl = normalizeJiraSiteUrl(input.siteUrl)
-    const email = input.email.trim()
-    if (!email) throw new Error('Enter the Jira account email.')
-    if (!input.token) throw new Error('Enter the Jira API token.')
-    const connection: JiraConnection = { siteUrl, email, authType: resolveJiraAuthType(siteUrl) }
+    const authType = resolveJiraAuthType(siteUrl)
+    if (authType === 'cloud' && input.authMode === 'password') {
+      throw new Error('A Jira Cloud site needs an Atlassian API token, not a password.')
+    }
+    const authMode = authType === 'cloud' ? 'token' : (input.authMode ?? 'token')
+    const account = (input.email ?? '').trim()
+    const secret = authMode === 'password' ? (input.password ?? '') : (input.token ?? '')
+    if (authMode === 'password') {
+      if (!account) throw new Error('Enter the Jira user name.')
+      if (!secret) throw new Error('Enter the Jira password.')
+    } else if (authType === 'cloud') {
+      if (!account) throw new Error('Enter the Jira account email.')
+      if (!secret) throw new Error('Enter the Jira API token.')
+    } else if (!secret) {
+      throw new Error('Enter the Jira personal access token.')
+    }
+    const connection: JiraConnection = { siteUrl, email: account, authType, authMode }
     const client = new JiraClient(
-      { siteUrl, email, apiToken: input.token, authType: connection.authType },
+      { siteUrl, email: account, apiToken: secret, authType, authMode },
       this.options.request
     )
     // Verify first: a rejected credential must not reach the store.
     await client.myself()
-    await writeStoredToken(this.options.credentials, { token: input.token, email, siteUrl })
+    await writeStoredToken(this.options.credentials, { token: secret, email: account, siteUrl, authMode })
     await writeConnection(this.options.file, connection)
     return this.status()
   }
 
-  /** Disconnect the site and remove the stored token. */
+  /** Disconnect the site and remove the stored secret. */
   async disconnect(): Promise<JiraConnectionStatus> {
     await deleteStoredToken(this.options.credentials)
-    await writeConnection(this.options.file, { siteUrl: '', email: '', authType: 'cloud' })
+    await writeConnection(this.options.file, { siteUrl: '', email: '', authType: 'cloud', authMode: 'token' })
     return this.status()
   }
 
@@ -114,12 +142,16 @@ export class JiraConnectionService {
   async client(): Promise<JiraClient | undefined> {
     const connection = await readConnection(this.options.file)
     if (connection === undefined || !connection.siteUrl) return undefined
-    const token = await resolveToken(this.options.credentials)
-    if (token === undefined) return undefined
-    // The account may come from the environment when it was not stored.
-    const email = connection.email || (await resolveEmail(this.options.credentials)) || ''
+    const secret = await this.resolveSecret(connection)
+    if (secret.value === undefined) return undefined
     return new JiraClient(
-      { siteUrl: connection.siteUrl, email, apiToken: token, authType: connection.authType },
+      {
+        siteUrl: connection.siteUrl,
+        email: secret.account,
+        apiToken: secret.value,
+        authType: connection.authType,
+        authMode: connection.authMode
+      },
       this.options.request
     )
   }
@@ -131,8 +163,27 @@ export class JiraConnectionService {
     return client
   }
 
-  /** The stored token record, or undefined when the token came from the environment. */
-  private async storedToken(): Promise<{ token: string; email: string; siteUrl: string } | undefined> {
+  /**
+   * The secret and the account to authenticate with, for the site's mode.
+   *
+   * A password login has no token at all, so it resolves the password and
+   * the login name separately; a token login resolves the token and the
+   * optional account name.
+   */
+  private async resolveSecret(connection: JiraConnection | undefined): Promise<{ value?: string; account: string }> {
+    if (connection === undefined) return { account: '' }
+    if (connection.authMode === 'password') {
+      const password = await resolvePassword(this.options.credentials)
+      const username = connection.email || (await resolveUsername(this.options.credentials)) || ''
+      return { ...(password === undefined ? {} : { value: password }), account: username }
+    }
+    const token = await resolveToken(this.options.credentials)
+    const account = connection.email || (await resolveEmail(this.options.credentials)) || ''
+    return { ...(token === undefined ? {} : { value: token }), account }
+  }
+
+  /** The stored secret record, or undefined when it came from the environment. */
+  private async storedToken(): Promise<{ token: string; email: string; siteUrl: string; authMode: 'token' | 'password' } | undefined> {
     return readStoredToken(this.options.credentials)
   }
 }

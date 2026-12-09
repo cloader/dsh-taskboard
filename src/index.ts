@@ -33,6 +33,11 @@ import { ExternalSyncService } from './host/external-sync.ts'
 import { createBuiltinProviders } from './host/external-providers.ts'
 import { JiraConnectionService } from './host/jira-connection.ts'
 import type { JiraCredentialStore } from './host/jira-credentials.ts'
+import { JiraClient } from './host/jira-client.ts'
+import { onCardAccepted, onCardCreated, type JiraOrchestrationDeps } from './host/jira-orchestration.ts'
+import { jiraReverseMove, syncJiraStatuses, type JiraReverseOutcome } from './host/jira-reverse-sync.ts'
+import type { JiraTargets } from './host/jira-writeback.ts'
+import type { JiraTransitionMap } from './host/jira-complete.ts'
 import { registerJiraTools } from './host/jira-tools.ts'
 import { JIRA_PROTOCOL, JIRA_PROTOCOL_SECTION_NAME, JIRA_PROTOCOL_SECTION_ORDER } from './host/jira-protocol-text.ts'
 import { TemplateStore } from './host/templates.ts'
@@ -115,6 +120,125 @@ export function apply(ctx: Context): void {
   })
   ctx.effect(() => disposeSection, 'dsh-taskboard: protocol section')
 
+  // The Jira connection: its credential lives in the harness credential
+  // seam, its site in the plugin's own connection file. The seam is a
+  // service that may not be mounted (a composition without the credentials
+  // provider), so every access degrades to "not connected" instead of
+  // failing the host at startup.
+  const credentialStore = (): JiraCredentialStore | undefined => {
+    try {
+      return ctx.get('credentials') as JiraCredentialStore | undefined
+    } catch {
+      return undefined
+    }
+  }
+  const jiraConnection = new JiraConnectionService({
+    file: dshHomePath('dsh-taskboard-jira.json'),
+    credentials: {
+      resolve: async ref => credentialStore()?.resolve(ref),
+      readRecord: async key => credentialStore()?.readRecord(key),
+      modifyRecord: async (key, mutate) => credentialStore()?.modifyRecord(key, mutate),
+      deleteRecord: async key => credentialStore()?.deleteRecord(key)
+    }
+  })
+
+  // The orchestration runs the two moments the board shares with Jira: a
+  // new card may need an issue behind it, and an accepted card should end
+  // the same way. Both run outside the ledger's write lock — the network
+  // round trip must not hold it.
+  const jiraClient = async (): Promise<JiraClient | undefined> => jiraConnection.client()
+  const jiraTargets = (): JiraTargets => store.snapshot().settings?.jiraTargets ?? {}
+  const jiraTransitions = (): JiraTransitionMap => store.snapshot().settings?.jiraTransitions ?? {}
+  const jiraDeps: JiraOrchestrationDeps = {
+    client: jiraClient,
+    targets: jiraTargets,
+    transitions: jiraTransitions,
+    now,
+    image: async name => {
+      const asset = await assets.read(name)
+      if (asset === undefined) return undefined
+      return { name, mime: asset.mime, bytes: new Uint8Array(asset.bytes) }
+    },
+    read: id => store.get(id),
+    attach: async (taskId, key, url) => {
+      await store.mutate('task-updated', ledger => {
+        const task = ledger.tasks.find(candidate => candidate.id === taskId)
+        if (task === undefined) return []
+        task.jira = { key, url, createdAt: now() }
+        task.version += 1
+        task.updatedAt = now()
+        return [task]
+      })
+    },
+    fail: async (taskId, error) => {
+      await store.mutate('task-updated', ledger => {
+        const task = ledger.tasks.find(candidate => candidate.id === taskId)
+        if (task === undefined) return []
+        if (task.jira === undefined) {
+          task.jira = { key: '', url: '', createdAt: now(), error, errorAt: now() }
+        } else {
+          task.jira.error = error
+          task.jira.errorAt = now()
+        }
+        task.version += 1
+        task.updatedAt = now()
+        return [task]
+      })
+    },
+    markFailure: async (taskId, error) => {
+      await store.mutate('task-updated', ledger => {
+        const task = ledger.tasks.find(candidate => candidate.id === taskId)
+        if (task?.jira === undefined) return []
+        task.jira.error = error
+        task.jira.errorAt = now()
+        task.version += 1
+        task.updatedAt = now()
+        return [task]
+      })
+    },
+    prUrl: task => {
+      // The latest execution report's first artifact is the PR/MR link when
+      // the agent filed one; the report has no dedicated URL field.
+      for (let index = task.executions.length - 1; index >= 0; index -= 1) {
+        const artifacts = task.executions[index]?.report?.artifacts ?? []
+        const link = artifacts.find(artifact => /^https?:\/\//i.test(artifact))
+        if (link !== undefined) return link
+      }
+      return undefined
+    }
+  }
+  const onTaskCreated = (taskId: string): void => {
+    void onCardCreated(jiraDeps, taskId).catch(error => {
+      console.warn('[dsh-taskboard] jira issue creation failed:', error)
+    })
+  }
+  const onTaskAccepted = async (taskId: string): Promise<string | undefined> => {
+    try {
+      return await onCardAccepted(jiraDeps, taskId)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn('[dsh-taskboard] jira completion report failed:', message)
+      return message
+    }
+  }
+
+  // The reverse sync: a Jira status may move a card that is still waiting.
+  // It reads Jira outside the ledger's lock and writes one card at a time.
+  const jiraReverseSync = async (): Promise<JiraReverseOutcome> => syncJiraStatuses({
+    client: jiraClient,
+    transitions: jiraTransitions,
+    candidates: () => store.snapshot().tasks.filter(task => task.jira?.key !== undefined && task.jira.key !== ''),
+    move: async (taskId, to) => {
+      await store.mutate('task-moved', ledger => {
+        const task = ledger.tasks.find(candidate => candidate.id === taskId)
+        if (task === undefined) return []
+        ledger.tasks[ledger.tasks.indexOf(task)] = jiraReverseMove(task, to, now())
+        return []
+      })
+    },
+    now
+  })
+
   // Register the complete tool schema in the same synchronous mount as the
   // protocol. Keeping schemas stable from the first request preserves the
   // provider's prefix cache; calls use the live workspace service below.
@@ -162,6 +286,7 @@ export function apply(ctx: Context): void {
     store,
     workspaces,
     now,
+    onTaskCreated,
     modelProviders,
     linkedRoots,
     ready: async () => {
@@ -176,27 +301,6 @@ export function apply(ctx: Context): void {
     for (const dispose of disposeTools.splice(0)) dispose()
   }, 'dsh-taskboard: tools')
 
-  // The Jira connection: its credential lives in the harness credential
-  // seam, its site in the plugin's own connection file. The seam is a
-  // service that may not be mounted (a composition without the credentials
-  // provider), so every access degrades to "not connected" instead of
-  // failing the host at startup.
-  const credentialStore = (): JiraCredentialStore | undefined => {
-    try {
-      return ctx.get('credentials') as JiraCredentialStore | undefined
-    } catch {
-      return undefined
-    }
-  }
-  const jiraConnection = new JiraConnectionService({
-    file: dshHomePath('dsh-taskboard-jira.json'),
-    credentials: {
-      resolve: async ref => credentialStore()?.resolve(ref),
-      readRecord: async key => credentialStore()?.readRecord(key),
-      modifyRecord: async (key, mutate) => credentialStore()?.modifyRecord(key, mutate),
-      deleteRecord: async key => credentialStore()?.deleteRecord(key)
-    }
-  })
 
   // The Jira tools sit beside the taskboard tools: the board owns the card,
   // Jira owns the issue, and an agent working a Jira-linked task needs both.
@@ -377,6 +481,9 @@ export function apply(ctx: Context): void {
           store,
           externalSync,
           jira: jiraConnection,
+          onTaskCreated,
+          onTaskAccepted,
+          jiraReverseSync,
           workspaces: workspaceFace(wsCtx.workspaceRegistry),
           now,
           maxConcurrent,
