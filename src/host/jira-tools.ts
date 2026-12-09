@@ -17,7 +17,7 @@
  */
 import { JiraClient } from './jira-client.ts'
 import { defineTool } from './sdk.ts'
-import { jiraIssueUrl, JIRA_ISSUE_KEY_PATTERN, type JiraComment, type JiraIssue, type JiraTransition } from '../shared/jira.ts'
+import { JIRA_ISSUE_KEY_PATTERN, type JiraComment, type JiraIssue, type JiraTransition } from '../shared/jira.ts'
 
 /** Stable error codes surfaced at the head of a tool error message. */
 export const JIRA_ERR = {
@@ -340,5 +340,3 @@ function toToolError(error: unknown): JiraToolError {
   const message = error instanceof Error ? error.message : String(error)
   return new JiraToolError(JIRA_ERR.writeFailed, message)
 }
-
-export { jiraIssueUrl }

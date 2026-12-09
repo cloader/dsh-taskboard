@@ -10,8 +10,7 @@
  */
 import { JiraClient } from './jira-client.ts'
 import {
-  JIRA_EMAIL_REF,
-  JIRA_TOKEN_REF,
+  deleteStoredToken,
   type JiraCredentialStore,
   readConnection,
   readStoredToken,
@@ -106,7 +105,7 @@ export class JiraConnectionService {
 
   /** Disconnect the site and remove the stored token. */
   async disconnect(): Promise<JiraConnectionStatus> {
-    await this.options.credentials.deleteRecord('dsh-taskboard/jira')
+    await deleteStoredToken(this.options.credentials)
     await writeConnection(this.options.file, { siteUrl: '', email: '', authType: 'cloud' })
     return this.status()
   }
@@ -137,5 +136,3 @@ export class JiraConnectionService {
     return readStoredToken(this.options.credentials)
   }
 }
-
-export { JIRA_EMAIL_REF, JIRA_TOKEN_REF }
