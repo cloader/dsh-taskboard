@@ -116,7 +116,6 @@ export function ExternalSyncPanel() {
         setBaseUrl(savedBaseUrl)
         setAccount(savedAccount)
         setSavedDraft(fingerprint({ ...draft(), baseUrl: savedBaseUrl, account: savedAccount, credentials: savedCredentials }))
-        if (providerId === 'jira') window.dispatchEvent(new Event('dsh-taskboard:jira-connection-changed'))
       }
       setStatus(next); setMessage(path === '/projects' ? t(providerId === 'zentao' ? (includeUnmapped ? 'ext.unmappedMappingsFound' : 'ext.mappingsFound') : 'ext.projectsFound', { count: (result as ExternalProject[]).length }) : t('ext.success'))
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }

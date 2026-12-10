@@ -135,7 +135,7 @@ describe('Jira external sync connection', () => {
     restarted.dispose()
   })
 
-  it('reuses a matching Jira connection created in connection management', async () => {
+  it('reuses a matching existing Jira connection', async () => {
     const { service, jira, records } = await fixture()
     await jira.connect({ siteUrl: draft.baseUrl, email: 'alice@example.com', token: 'separate-panel-token' })
     const withoutSecret = { ...mapped, credentials: { email: 'alice@example.com' } }
