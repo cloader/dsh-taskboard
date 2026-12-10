@@ -135,6 +135,16 @@ describe('Jira external sync connection', () => {
     restarted.dispose()
   })
 
+  it('reuses a matching Jira connection created in connection management', async () => {
+    const { service, jira, records } = await fixture()
+    await jira.connect({ siteUrl: draft.baseUrl, email: 'alice@example.com', token: 'separate-panel-token' })
+    const withoutSecret = { ...mapped, credentials: { email: 'alice@example.com' } }
+    expect(await service.discoverProjects(withoutSecret)).toEqual([{ id: 'ENG', name: 'Engineering' }])
+    await service.configure(withoutSecret)
+    expect((await service.status()).credentialPresent.token).toBe(true)
+    expect(records.size).toBe(1)
+  })
+
   it('does not reuse a saved secret when the login changes', async () => {
     const { service } = await fixture()
     await service.configure(mapped)

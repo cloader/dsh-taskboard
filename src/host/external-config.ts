@@ -3,7 +3,7 @@ import { newTaskId } from '../shared/protocol.ts'
 import type { ExternalProviderRegistry } from './external-provider.ts'
 
 /** Platform-neutral validation; each registered provider validates its own scope/options. */
-export function normalizeConnection(raw: unknown, registry: ExternalProviderRegistry, previous?: ExternalConfig, allowEmptyMappings = false, allowLegacyMappings = false, storedJiraSecret?: 'load' | 'reuse'): ExternalConfig {
+export function normalizeConnection(raw: unknown, registry: ExternalProviderRegistry, previous?: ExternalConfig, allowEmptyMappings = false, allowLegacyMappings = false, allowStoredJiraSecret = false): ExternalConfig {
   if (!raw || typeof raw !== 'object') throw new Error('invalid external connection')
   const e = raw as Record<string, unknown>
   const provider = typeof e.provider === 'string' ? e.provider : previous?.provider ?? 'zentao'
@@ -43,8 +43,7 @@ export function normalizeConnection(raw: unknown, registry: ExternalProviderRegi
     // the previous credential of the same identity.
     const provided = typeof value === 'string' && (value.length > 0 || field.optional === true)
     const credential = provided ? value as string : sameIdentity ? previous!.credentials[field.key] ?? '' : ''
-    const storedSecret = provider === 'jira' && field.secret !== false
-      && (storedJiraSecret === 'load' || (storedJiraSecret === 'reuse' && sameIdentity))
+    const storedSecret = provider === 'jira' && field.secret !== false && allowStoredJiraSecret
     if (!credential && field.optional !== true && !storedSecret) throw new Error('enter credentials for this server/account/authentication mode')
     credentials[field.key] = credential
   }

@@ -70,7 +70,7 @@ export class ExternalSyncService {
       let removeJiraCredentials = false
       if (raw.config) {
         if (typeof raw.config.id !== 'string' || !raw.config.id) throw new Error('invalid connection identity')
-        this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true, 'load'), id: raw.config.id }
+        this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true, true), id: raw.config.id }
         if (this.state.config.provider === 'jira') {
           removeJiraCredentials = Boolean(this.state.config.credentials.token || this.state.config.credentials.password)
           this.state.config = this.withoutJiraSecret(this.state.config)
@@ -94,6 +94,16 @@ export class ExternalSyncService {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.volatileError = 'External sync configuration could not be loaded; reconfigure the connection.'
     }
     await this.options.store.load()
+  }
+  private async normalizeDraft(raw: unknown, allowEmptyMappings = false): Promise<ExternalConfig> {
+    const config = normalizeConnection(raw, this.registry, this.state.config, allowEmptyMappings, false, true)
+    if (config.provider === 'jira') {
+      const secret = config.authMode === 'password' ? config.credentials.password : config.credentials.token
+      if (!secret && (!this.options.jira || !jiraConnectionMatches(config, await this.options.jira.status()))) {
+        throw new Error('enter credentials for this server/account/authentication mode')
+      }
+    }
+    return config
   }
   private withoutJiraSecret(config: ExternalConfig): ExternalConfig {
     const { token: _token, password: _password, ...credentials } = config.credentials
@@ -132,7 +142,7 @@ export class ExternalSyncService {
     await this.serial(async () => {
       if (this.running) throw new Error('sync is running')
       const previous = this.state.config
-      let config = normalizeConnection(raw, this.registry, previous, false, false, 'reuse')
+      let config = await this.normalizeDraft(raw)
       if (!config.account || this.registry.get(config.provider).descriptor.capabilities.accountDiscovery) config = await this.resolveAccount(config)
       // Compare the resolved identity, not a blank or hand-typed form value.
       if (previous && previous.provider === config.provider && previous.baseUrl === config.baseUrl && previous.account === config.account) {
@@ -207,7 +217,7 @@ export class ExternalSyncService {
   cancel(): void { this.controller?.abort() }
   async test(raw?: unknown): Promise<void> {
     await this.ready
-    const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true, false, 'reuse') : this.state.config
+    const config = raw ? await this.normalizeDraft(raw, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
     await (await this.provider(config)).test(AbortSignal.timeout(30_000))
   }
@@ -216,7 +226,7 @@ export class ExternalSyncService {
   }
   async discoverProjects(raw?: unknown) {
     await this.ready
-    const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true, false, 'reuse') : this.state.config
+    const config = raw ? await this.normalizeDraft(raw, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
     const descriptor = this.registry.get(config.provider).descriptor
     const provider = await this.provider(config)
