@@ -16,7 +16,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 - **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); non-git projects fall back automatically
 - **Efficient acceptance**: DoD acceptance checklists (agent checks items off with evidence), structured execution reports (summary / changed files / checks / artifacts / risks), in-board diff viewer
 - **Live board**: SSE real-time refresh, five-column flow, persisted filters & sorting, JSON import/export and task templates; ledger changes written by other processes through `TaskStore` sync without restarting DSH (0.10.4)
-- **External task sync**: ZenTao project/execution Bugs, Stories and Tasks, plus TAPD Bugs/Stories/Tasks, with assignee filtering, polling, project mapping and conflict protection. Jira also supports issue import, issue creation and acceptance write-back; see the [Jira integration guide](./docs/jira-integration.md).
+- **External task sync**: ZenTao project/execution Bugs, Stories and Tasks, plus TAPD Bugs/Stories/Tasks, with assignee filtering, polling, project mapping and conflict protection. Jira also supports issue import and acceptance comments. Automatic issue creation and workflow transitions require additional backend mappings; see the [Jira integration guide](./docs/jira-integration.md).
 
 **Zero configuration**: install and it works — no tokens, no API keys, no extra services or databases.
 
@@ -239,11 +239,11 @@ For local development, build first, then link the local repository with `dsh plu
 
 ## External task sync
 
-ZenTao supports project or execution/iteration mapping for Bugs, Stories and Tasks. TAPD supports Bugs, Stories and Tasks. See the [Jira integration guide](./docs/jira-integration.md) for its connection, import and write-back workflow. Both ZenTao modes have passed read-only real-deployment checks; TAPD and Jira are locally mock-validated.
+ZenTao supports project or execution/iteration mapping for Bugs, Stories and Tasks. TAPD supports Bugs, Stories and Tasks. See the [Jira integration guide](./docs/jira-integration.md) for its connection, import and write-back workflow; the project mapping here only controls import. Both ZenTao modes have passed read-only real-deployment checks; TAPD and Jira are locally mock-validated.
 
-1. Open **External sync** in settings. ZenTao uses its installation URL without `/api.php/v1`, username and password. Reuse the login username as assignee by default, or enter another assignee. TAPD uses API Basic Auth or Bearer Token and a separate member nickname.
-2. Select the **Sync scope** (Bugs, Stories, Tasks), import destination (Backlog or Todo) and polling interval (0 disables polling; otherwise 5–1440 minutes).
-3. Choose **Link projects** (default) or **Link executions/iterations**, then **Sync project/execution list**. Discovery lists all readable entries for that mode, independent of selected item types.
+1. Open **External sync** in settings. ZenTao uses its installation URL without `/api.php/v1`, username and password. Reuse the login username as assignee by default, or enter another assignee. TAPD uses API Basic Auth or Bearer Token and a separate member nickname. For Jira, enter the site and API token; Server/DC can also use a username and password.
+2. Select the item types for the provider (Bugs, Stories or Tasks for ZenTao/TAPD; issues for Jira), import destination (Backlog or Todo) and polling interval (0 disables polling; otherwise 5–1440 minutes).
+3. For ZenTao, choose **Link projects** (default) or **Link executions/iterations**, then **Sync project/execution list**. Discovery lists all readable entries for that mode, independent of selected item types.
 4. Each row shows the name, ID and local project selector; execution names include their parent project. **Not linked** rows are excluded by default. Refresh preserves associations and flags previously linked entries that are no longer readable. Changing mode clears the mapping draft; saved configuration stays active until explicitly saved.
 5. **Test connection** uses the current form without saving. Save configuration, then sync tasks. Empty mappings can be saved; they import nothing unless unlinked synchronization is enabled. Polling requires a running host and uses saved settings.
 
@@ -261,7 +261,7 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ### 0.10.5
 
-- **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues for board cards, and report human acceptance to Jira. Agents can read, comment and transition issues through `jira_*` tools. Credentials use the DSH credential store ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
+- **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues for board cards with backend mappings, and report human acceptance to Jira. Agents can read, comment and transition issues through `jira_*` tools. Credentials use the DSH credential store ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
 - **Sync and acceptance protection**: fix issue descriptions, pagination and attachment uploads and avoid duplicate cards for the same Jira issue. Unconfirmed acceptance requires a Jira check; status pulls never bypass human acceptance ([#117](https://github.com/cloader/dsh-taskboard/pull/117)). Thanks to [@cloader](https://github.com/cloader) for the contribution.
 
 - **Jira external sync**: configure the Jira site and authentication directly in external sync ([#118](https://github.com/cloader/dsh-taskboard/pull/118)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution. Import, tools and acceptance share the connection, and resaving the sync account does not duplicate existing tasks.
