@@ -31,7 +31,7 @@ export class ExternalSyncService {
   private readonly registry: ExternalProviderRegistry
   constructor(private readonly options: {
     file: string; store: TaskStore; workspaceExists: (id: string) => boolean
-    provider?: (config: ExternalConfig) => ExternalTaskProvider; now?: () => number; registry?: ExternalProviderRegistry
+    provider?: (config: ExternalConfig) => ExternalTaskProvider | Promise<ExternalTaskProvider>; now?: () => number; registry?: ExternalProviderRegistry
   }) {
     this.registry = options.registry ?? createBuiltinProviders()
     this.ready = this.load()
@@ -152,15 +152,17 @@ export class ExternalSyncService {
     await this.ready
     const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
-    await this.provider(config).test(AbortSignal.timeout(30_000))
+    await (await this.provider(config)).test(AbortSignal.timeout(30_000))
   }
-  private provider(config: ExternalConfig): ExternalTaskProvider { return this.options.provider?.(config) ?? this.registry.create(config) }
+  private async provider(config: ExternalConfig): Promise<ExternalTaskProvider> {
+    return (await this.options.provider?.(config)) ?? this.registry.create(config)
+  }
   async discoverProjects(raw?: unknown) {
     await this.ready
     const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
     const descriptor = this.registry.get(config.provider).descriptor
-    const provider = this.provider(config)
+    const provider = await this.provider(config)
     if (!descriptor.capabilities.projectDiscovery || !provider.listProjects) throw new Error('project discovery is not supported')
     return provider.listProjects(AbortSignal.timeout(30_000))
   }
@@ -168,7 +170,7 @@ export class ExternalSyncService {
     await this.ready
     if (!this.state.config) throw new Error('configure a connection first')
     const definition = this.registry.get(this.state.config.provider)
-    const provider = this.provider(this.state.config)
+    const provider = await this.provider(this.state.config)
     if (!definition.descriptor.capabilities.accountDiscovery || !provider.getAccount) throw new Error('this provider requires an explicit assignee account')
     return provider.getAccount(AbortSignal.timeout(30_000))
   }
@@ -187,7 +189,7 @@ export class ExternalSyncService {
     let committed = false
     try {
       await this.options.store.load()
-      const provider = this.provider(config)
+      const provider = await this.provider(config)
       let mappings = config.mappings
       if (config.provider === 'zentao' && config.includeUnmapped) {
         if (!provider.listProjects) throw new Error('scope discovery is required for unmapped synchronization')

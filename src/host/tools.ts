@@ -221,6 +221,13 @@ export interface ToolDeps {
   /** Shared startup barrier; tool definitions stay registered while services initialize. */
   ready?: () => Promise<void>
   /**
+   * Called after a card was created, so the board may give it a Jira issue.
+   *
+   * The hook runs AFTER the card is on the board, so a Jira failure never
+   * undoes the creation: it is recorded on the card instead.
+   */
+  onTaskCreated?: (taskId: string) => void
+  /**
    * Registered model provider routes (from the host llm runtime), for
    * advisory validation of pinned models; undefined = runtime unavailable,
    * in which case only the structural check applies.
@@ -669,6 +676,9 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           ledger.tasks.push(task)
           return [task]
         })
+        // The card is on the board now; the Jira issue is created after
+        // that, so a Jira failure cannot undo the creation.
+        deps.onTaskCreated?.(task.id)
         return json({ task: summarize(task) })
       } catch (error) { fail(error) }
     },

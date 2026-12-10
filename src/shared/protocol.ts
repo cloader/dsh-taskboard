@@ -10,6 +10,7 @@
  */
 
 import { normalizeExternalSource, normalizeExternalSyncRecords } from './external.ts'
+import { jiraLinkOf } from './jira-link.ts'
 import { applyHumanWaitingPatch } from './human-wait.ts'
 
 // ---------------------------------------------------------------------------
@@ -331,6 +332,34 @@ export type BoardSettings = {
   dispatchIntervalMs?: number
   /** Maximum number of completed (done) tasks displayed on the board (default: 50). */
   completedDisplayLimit?: number
+  /**
+   * The Jira project each board workspace creates its issues in.
+   *
+   * Keyed by the board workspace id. A workspace without an entry creates
+   * no Jira issue, which is the normal state for a workspace nobody asked
+   * to mirror.
+   */
+  jiraTargets?: Record<string, {
+    /** The Jira project id or key. */
+    projectId: string
+    /** The Jira issue type id. */
+    issueTypeId: string
+    /** The priority name for new issues; absent leaves the priority unset. */
+    priorityName?: string
+  }>
+  /**
+   * The Jira workflow transition each board column maps to.
+   *
+   * Keyed by the board workspace id, and named by the transition's name
+   * rather than its id — an id is site-specific, while a name is what a
+   * person recognizes.
+   */
+  jiraTransitions?: Record<string, {
+    /** The transition for the review column (in_review). */
+    inReview?: string
+    /** The transition for the accepted column (done). */
+    done?: string
+  }>
 }
 
 /** Validate raw input into sanitized {@link BoardSettings} (unknown fields dropped). */
@@ -438,7 +467,62 @@ export function asBoardSettings(raw: unknown): BoardSettings {
     }
     out.completedDisplayLimit = e.completedDisplayLimit
   }
+  if (e.jiraTargets !== undefined) {
+    out.jiraTargets = asJiraTargets(e.jiraTargets)
+  }
+  if (e.jiraTransitions !== undefined) {
+    out.jiraTransitions = asJiraTransitions(e.jiraTransitions)
+  }
   return out
+}
+
+/** Validate the per-workspace Jira project targets. */
+function asJiraTargets(raw: unknown): NonNullable<BoardSettings['jiraTargets']> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('jiraTargets must be an object')
+  }
+  const result: NonNullable<BoardSettings['jiraTargets']> = {}
+  for (const [workspaceId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new Error(`jiraTargets.${workspaceId} must be an object`)
+    }
+    const entry = value as Record<string, unknown>
+    if (typeof entry.projectId !== 'string' || entry.projectId.trim().length === 0) {
+      throw new Error(`jiraTargets.${workspaceId}.projectId must be a nonempty string`)
+    }
+    if (typeof entry.issueTypeId !== 'string' || entry.issueTypeId.trim().length === 0) {
+      throw new Error(`jiraTargets.${workspaceId}.issueTypeId must be a nonempty string`)
+    }
+    const priorityName = typeof entry.priorityName === 'string' ? entry.priorityName.trim() : ''
+    result[workspaceId] = {
+      projectId: entry.projectId.trim(),
+      issueTypeId: entry.issueTypeId.trim(),
+      ...(priorityName.length > 0 ? { priorityName } : {})
+    }
+  }
+  return result
+}
+
+/** Validate the per-workspace column → transition names. */
+function asJiraTransitions(raw: unknown): NonNullable<BoardSettings['jiraTransitions']> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('jiraTransitions must be an object')
+  }
+  const result: NonNullable<BoardSettings['jiraTransitions']> = {}
+  for (const [workspaceId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new Error(`jiraTransitions.${workspaceId} must be an object`)
+    }
+    const entry = value as Record<string, unknown>
+    const inReview = typeof entry.inReview === 'string' ? entry.inReview.trim() : ''
+    const done = typeof entry.done === 'string' ? entry.done.trim() : ''
+    if (inReview.length === 0 && done.length === 0) continue
+    result[workspaceId] = {
+      ...(inReview.length > 0 ? { inReview } : {}),
+      ...(done.length > 0 ? { done } : {})
+    }
+  }
+  return result
 }
 
 /** The effective default isolation for NEW tasks (board setting → factory default). */
@@ -875,6 +959,15 @@ export type TaskRecord = {
   blockedBy?: string[]
   /** External tracker provenance; local execution state remains independent. */
   external?: import('./external.ts').ExternalSource
+  /**
+   * The Jira issue this card owns, when the card created one.
+   *
+   * Distinct from `external`: `external` is provenance for an issue that
+   * IMPORTED this card, and its sync engine owns it. This field is the
+   * other direction — the card created the issue and owns it, so the
+   * write-back path may update it.
+   */
+  jira?: import('./jira-link.ts').JiraLink
   id: string
   title: string
   description: string
@@ -1733,6 +1826,7 @@ export function validateImportedTask(raw: unknown, now: number): { ok: true; tas
       id,
       title: normalizeTitle(strOr(e, 'title', '')),
       ...(normalizeExternalSource(e.external) !== undefined ? { external: normalizeExternalSource(e.external) } : {}),
+      ...(jiraLinkOf(e.jira) !== undefined ? { jira: jiraLinkOf(e.jira) } : {}),
       description: strOr(e, 'description', '').trim(),
       prompt: normalizePrompt(strOr(e, 'prompt', '')),
       workspaceId: strOr(e, 'workspaceId', ''),
@@ -1849,6 +1943,8 @@ export type TaskSummary = {
   lastExecutionOutcome?: ExecutionRecord['outcome']
   /** Checklist progress (present only when the task has a checklist). */
   checklist?: { done: number; total: number }
+  /** The Jira issue this card owns, when it has one. */
+  jira?: import('./jira-link.ts').JiraLink
   trashed: boolean
 }
 
@@ -1877,6 +1973,7 @@ export function summarize(task: TaskRecord): TaskSummary {
     commentCount: task.comments.length,
     lastExecutionOutcome: last?.outcome,
     ...(checklist !== undefined ? { checklist } : {}),
+    ...(task.jira !== undefined ? { jira: task.jira } : {}),
     trashed: task.trashedAt !== undefined,
   }
 }

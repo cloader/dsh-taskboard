@@ -11,7 +11,14 @@ export interface ExternalTaskProvider {
 }
 export type ProviderDefinition = {
   descriptor: ProviderDescriptor
-  create: (config: ExternalConfig) => ExternalTaskProvider
+  /**
+   * The provider instance for a connection.
+   *
+   * It may be a promise: a provider whose credential lives in the harness
+   * credential seam can only build its client after an asynchronous read,
+   * and every caller of this contract is already async.
+   */
+  create: (config: ExternalConfig) => ExternalTaskProvider | Promise<ExternalTaskProvider>
   validate?: (config: ExternalConfig) => void
 }
 
@@ -31,7 +38,7 @@ export class ExternalProviderRegistry {
     return definition
   }
   list(): ProviderDescriptor[] { return [...this.definitions.values()].map(d => structuredClone(d.descriptor)) }
-  create(config: ExternalConfig): ExternalTaskProvider {
+  async create(config: ExternalConfig): Promise<ExternalTaskProvider> {
     const definition = this.get(config.provider)
     definition.validate?.(config)
     return definition.create(config)
