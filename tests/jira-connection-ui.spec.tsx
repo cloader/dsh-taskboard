@@ -71,3 +71,49 @@ it('uses the common external sync form for Jira Server username and password', a
     credentials: { username: 'alice', password: 'password-for-test' }
   })
 })
+
+it('defaults Jira tools off and immediately saves the checkbox independently of the connection form', async () => {
+  const calls: Array<{ path: string; body: Record<string, unknown> }> = []
+  let enabled = false
+  let fail = false
+  vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+    const path = String(input)
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      calls.push({ path, body })
+      if (path.endsWith('/jira-tools')) {
+        if (fail) return new Response(JSON.stringify({ ok: false, error: { message: 'save failed' } }), { status: 500 })
+        enabled = body.enabled === true
+      }
+    }
+    const value = path.endsWith('/workspaces') ? []
+      : path.endsWith('/external') ? { providers: createBuiltinProviders().list(), credentialPresent: {}, running: false, jiraToolsEnabled: enabled }
+      : path.endsWith('/jira-tools') ? { enabled } : {}
+    return new Response(JSON.stringify({ ok: true, value }))
+  }))
+  const host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+  await act(async () => { root!.render(createElement(ExternalSyncPanel)) })
+  await waitFor(() => host.querySelector<HTMLSelectElement>('select')?.value === 'zentao')
+  expect([...host.querySelectorAll('label')].some(label => /启用 Jira 工具集|Enable Jira tools/.test(label.textContent ?? ''))).toBe(false)
+  const provider = host.querySelector<HTMLSelectElement>('select')!
+  await act(async () => { provider.value = 'jira'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
+  const label = [...host.querySelectorAll('label')].find(item => /启用 Jira 工具集|Enable Jira tools/.test(item.textContent ?? ''))!
+  let checkbox = label.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  expect(checkbox.checked).toBe(false)
+  await act(async () => { checkbox.click() })
+  expect(calls.at(-1)).toMatchObject({ path: '/dsh-taskboard/external/jira-tools', body: { enabled: true } })
+  expect(checkbox.checked).toBe(true)
+  await act(async () => { provider.value = 'tapd'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect([...host.querySelectorAll('label')].some(item => /启用 Jira 工具集|Enable Jira tools/.test(item.textContent ?? ''))).toBe(false)
+  await act(async () => { provider.value = 'jira'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
+  checkbox = [...host.querySelectorAll('label')].find(item => /启用 Jira 工具集|Enable Jira tools/.test(item.textContent ?? ''))!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  expect(checkbox.checked).toBe(true)
+  fail = true
+  await act(async () => { checkbox.click() })
+  expect(checkbox.checked).toBe(true)
+  expect(host.textContent).toContain('save failed')
+  fail = false
+  await act(async () => { checkbox.click() })
+  expect(checkbox.checked).toBe(false)
+  expect(calls.at(-1)?.body).toEqual({ enabled: false })
+})

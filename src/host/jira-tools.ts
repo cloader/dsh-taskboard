@@ -126,7 +126,15 @@ export function registerJiraTools(
   deps: JiraToolDeps
 ): Array<() => void> {
   const disposers: Array<() => void> = []
-  const register = (tool: { name: string }): (() => void) => ctx.tools.register(tool) as () => void
+  const register = (tool: { name: string }): (() => void) => {
+    try { return ctx.tools.register(tool) as () => void }
+    catch (error) {
+      for (const dispose of disposers.splice(0).reverse()) {
+        try { dispose() } catch { /* Continue removing partial registrations. */ }
+      }
+      throw error
+    }
+  }
 
   // ------------------------------------------------------------------ read
   disposers.push(

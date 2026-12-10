@@ -261,6 +261,8 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ### 0.10.5
 
+Jira agent tools are disabled by default. Select Jira and enable **Jira tools** to control their availability for subsequent agent steps; task synchronization is unaffected.
+
 - **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues for board cards with backend mappings, and report human acceptance to Jira. Agents can read, comment and transition issues through `jira_*` tools. Credentials use the DSH credential store ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
 - **Sync and acceptance protection**: fix issue descriptions, pagination and attachment uploads and avoid duplicate cards for the same Jira issue. Unconfirmed acceptance requires a Jira check; status pulls never bypass human acceptance ([#117](https://github.com/cloader/dsh-taskboard/pull/117)). Thanks to [@cloader](https://github.com/cloader) for the contribution.
 

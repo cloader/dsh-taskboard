@@ -39,8 +39,7 @@ import { onCardAccepted, onCardCreated, type JiraOrchestrationDeps } from './hos
 import { jiraReverseMove, syncJiraStatuses, type JiraReverseOutcome } from './host/jira-reverse-sync.ts'
 import type { JiraTargets } from './host/jira-writeback.ts'
 import type { JiraTransitionMap } from './host/jira-complete.ts'
-import { registerJiraTools } from './host/jira-tools.ts'
-import { JIRA_PROTOCOL, JIRA_PROTOCOL_SECTION_NAME, JIRA_PROTOCOL_SECTION_ORDER } from './host/jira-protocol-text.ts'
+import { watchJiraTools } from './host/jira-tool-toggle.ts'
 import { TemplateStore } from './host/templates.ts'
 import { ExternalSessionSyncService } from './host/session-sync.ts'
 import { ERR, ToolError, registerTaskboardTools, workspaceFace, type WorkspaceFace } from './host/tools.ts'
@@ -297,27 +296,16 @@ export function apply(ctx: Context): void {
   }, 'dsh-taskboard: tools')
 
 
-  // The Jira tools sit beside the taskboard tools: the board owns the card,
-  // Jira owns the issue, and an agent working a Jira-linked task needs both.
-  const disposeJiraTools = registerJiraTools(ctx, {
+  // Jira tools are an opt-in surface; changes to the persisted setting
+  // register or remove both tool schemas and the accompanying guidance.
+  const disposeJiraTools = watchJiraTools(ctx, store, storeReady, {
     client: async () => {
-      const store = credentialStore()
-      if (store === undefined) return undefined
+      const credentials = credentialStore()
+      if (credentials === undefined) return undefined
       return jiraConnection.client()
     }
   })
-  ctx.effect(() => () => {
-    for (const dispose of disposeJiraTools.splice(0)) dispose()
-  }, 'dsh-taskboard: jira tools')
-
-  // The Jira discipline section: the read-first, single-attempt-write and
-  // untrusted-content rules an agent needs before it touches Jira.
-  const disposeJiraSection = ctx.systemPrompt.section({
-    name: JIRA_PROTOCOL_SECTION_NAME,
-    order: JIRA_PROTOCOL_SECTION_ORDER,
-    text: JIRA_PROTOCOL,
-  })
-  ctx.effect(() => disposeJiraSection, 'dsh-taskboard: jira protocol section')
+  ctx.effect(() => disposeJiraTools, 'dsh-taskboard: jira tools')
 
   // Runtime services come and go with the workspace registry. Tool schemas
   // remain mounted and resolve this current service only when called.
