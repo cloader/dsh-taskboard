@@ -269,6 +269,8 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 
 ### 0.10.5
 
+Jira 工具集默认关闭；选择 Jira 后可勾选「启用 Jira 工具集」，立即控制后续 agent 步骤的工具注入，任务同步不受影响。
+
 - **Jira 集成**：支持连接 Jira Cloud 或 Server/Data Center、导入分配给当前账号的 issue、为已配置后端映射的看板卡片创建工单，以及在人工验收时写回；Agent 可通过 `jira_*` 工具查询、评论和转换状态。凭据复用 DSH 凭据仓库（[#116](https://github.com/cloader/dsh-taskboard/pull/116)，感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献）。
 - **同步与验收保护**：修复正文、分页和附件上传，避免同一 Jira 工单重复建卡；验收写回结果未确认时提示先检查 Jira，状态拉取不会绕过人工验收（[#117](https://github.com/cloader/dsh-taskboard/pull/117)，感谢 [@cloader](https://github.com/cloader) 的贡献）。
 

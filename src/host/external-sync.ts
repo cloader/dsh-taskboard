@@ -131,8 +131,10 @@ export class ExternalSyncService {
     }
     const mode = config && this.registry.get(config.provider).descriptor.authModes.find(m => m.id === config.authMode)
     const credentialValues = Object.fromEntries((mode?.fields ?? []).filter(f => f.secret === false).map(f => [f.key, this.state.config!.credentials[f.key] ?? '']))
-    const record = config ? this.options.store.snapshot().externalSync?.[config.id] : undefined
+    const ledger = this.options.store.snapshot()
+    const record = config ? ledger.externalSync?.[config.id] : undefined
     return { config, credentialPresent, credentialValues, providers: this.registry.list(), running: this.running,
+      jiraToolsEnabled: ledger.settings?.jiraToolsEnabled === true,
       requiresMappingReview: config?.provider === 'zentao' && !config.mappingMode,
       lastResult: record?.lastResult, lastError: this.volatileError ?? record?.lastError, lastAttemptAt: record?.lastAttemptAt, ignoredCount: record?.ignored.length ?? 0 }
   }

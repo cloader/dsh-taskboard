@@ -296,6 +296,8 @@ export function asPermission(raw: unknown): PermissionMode {
  * user explicitly set are present; absent fields follow factory defaults.
  */
 export type BoardSettings = {
+  /** Register the Jira agent tools and their prompt section (default: false). */
+  jiraToolsEnabled?: boolean
   /** Enable task dependencies (default: false). */
   dependenciesEnabled?: boolean
   /** Dependency gates default to enabled when omitted. */
@@ -369,6 +371,10 @@ export function asBoardSettings(raw: unknown): BoardSettings {
   }
   const e = raw as Record<string, unknown>
   const out: BoardSettings = {}
+  if (e.jiraToolsEnabled !== undefined) {
+    if (typeof e.jiraToolsEnabled !== 'boolean') throw new Error('jiraToolsEnabled must be a boolean')
+    out.jiraToolsEnabled = e.jiraToolsEnabled
+  }
   if (e.dependenciesEnabled !== undefined) {
     if (typeof e.dependenciesEnabled !== 'boolean') throw new Error('dependenciesEnabled must be a boolean')
     out.dependenciesEnabled = e.dependenciesEnabled

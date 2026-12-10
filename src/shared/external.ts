@@ -46,6 +46,7 @@ export type ExternalSyncStatus = {
   providers: ProviderDescriptor[]; lastResult?: SyncResult; lastError?: string; ignoredCount: number
   lastAttemptAt?: number
   requiresMappingReview?: boolean
+  jiraToolsEnabled?: boolean
 }
 export type ExternalFields = { title: string; description: string; urgency: 'urgent' | 'normal' | 'relaxed' }
 export type ExternalItem = ExternalFields & {

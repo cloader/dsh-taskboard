@@ -727,6 +727,16 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         try {
           let value: unknown = {}
           if (pathname === `${ROUTE_PREFIX}/external/config`) await options.externalSync.configure(body)
+          else if (pathname === `${ROUTE_PREFIX}/external/jira-tools`) {
+            if (typeof body.enabled !== 'boolean') throw new Error('enabled must be a boolean')
+            const enabled = body.enabled
+            await store.mutate('settings-updated', ledger => {
+              if ((ledger.settings?.jiraToolsEnabled === true) === enabled) return undefined
+              ledger.settings = asBoardSettings({ ...ledger.settings, jiraToolsEnabled: enabled })
+              return []
+            })
+            value = { enabled }
+          }
           else if (pathname === `${ROUTE_PREFIX}/external/test`) await options.externalSync.test(Object.keys(body).length ? body : undefined)
           else if (pathname === `${ROUTE_PREFIX}/external/projects`) value = await options.externalSync.discoverProjects(body)
           else if (pathname === `${ROUTE_PREFIX}/external/account`) value = await options.externalSync.discoverAccount()

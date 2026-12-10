@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n/runtime.ts'
 import type { ExternalProject, ExternalSyncStatus, ProviderDescriptor } from '../../shared/external.ts'
 import type { WorkspaceView } from '../../shared/api.ts'
@@ -44,6 +44,7 @@ export function ExternalSyncPanel() {
   const [message, setMessage] = useState('')
   const [action, setAction] = useState('')
   const [savedDraft, setSavedDraft] = useState<string>()
+  const jiraToolsRevision = useRef(0)
   const descriptor = status?.providers?.find(p => p.id === providerId)
   const authentication = descriptor?.authModes.find(m => m.id === authMode)
   const effectiveAccount = providerId === 'zentao' && reuseLogin ? (credentials.username ?? '').trim() : account
@@ -90,14 +91,25 @@ export function ExternalSyncPanel() {
   useEffect(() => {
     let active = true
     const timer = setInterval(() => {
-      void externalRequest<Status>('').then(s => { if (active) setStatus(s) }).catch(() => {})
+      const revision = jiraToolsRevision.current
+      void externalRequest<Status>('').then(s => {
+        if (active) setStatus(current => revision === jiraToolsRevision.current ? s : { ...s, jiraToolsEnabled: current?.jiraToolsEnabled })
+      }).catch(() => {})
     }, 3000)
     return () => { active = false; clearInterval(timer) }
   }, [])
   const act = async (path: string, body: unknown = {}) => {
+    if (path === '/jira-tools') jiraToolsRevision.current++
     setBusy(true); setAction(path); setMessage('')
     try {
       const result = await externalRequest<unknown>(path, body)
+      if (path === '/jira-tools') {
+        if (!result || typeof result !== 'object' || !('enabled' in result) || typeof result.enabled !== 'boolean') throw new Error('Invalid Jira tool setting response')
+        const enabled = result.enabled
+        setStatus(current => current ? { ...current, jiraToolsEnabled: enabled } : current)
+        setMessage(t('ext.success'))
+        return
+      }
       if (path === '/projects') {
         const scopes = result as ExternalProject[]
         setProjects(scopes); setProjectsLoaded(true)
@@ -138,6 +150,11 @@ export function ExternalSyncPanel() {
       {authentication?.fields.map(field => <label key={field.key}>{t(field.label)}<input type={field.secret === false ? 'text' : 'password'} autoComplete={field.secret === false ? 'username' : 'new-password'} value={credentials[field.key] ?? ''}
         placeholder={canKeepCredentials && status?.credentialPresent[field.key] ? t('ext.tokenSaved') : ''}
         onChange={e => setCredentials({ ...credentials, [field.key]: e.target.value })} /></label>)}
+      {providerId === 'jira' && <>
+        <label style={{ flexDirection: 'row', alignItems: 'center' }}><input type="checkbox" style={{ width: 'auto' }}
+          checked={status?.jiraToolsEnabled === true} onChange={e => { void act('/jira-tools', { enabled: e.target.checked }) }} />{t('ext.jiraToolsEnabled')}</label>
+        <p>{t('ext.jiraToolsHint')}</p>
+      </>}
       {providerId === 'zentao' && <>
         <label style={{ flexDirection: 'row', alignItems: 'center' }}><input type="checkbox" style={{ width: 'auto' }} checked={reuseLogin}
           onChange={e => { setReuseLogin(e.target.checked); if (!e.target.checked && !account) setAccount(credentials.username ?? '') }} />{t('ext.reuseLogin')}</label>

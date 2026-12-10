@@ -142,8 +142,9 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
       queueMaxAgeMinutes,
       dispatchIntervalMs,
       completedDisplayLimit: completedLimit,
-      // The settings write replaces the whole object, so the mapping the
-      // external tab owns has to travel with it.
+      // The settings write replaces the whole object, so Jira settings
+      // controlled by the external tab must travel with it.
+      ...(state.ledger.settings?.jiraToolsEnabled === undefined ? {} : { jiraToolsEnabled: state.ledger.settings.jiraToolsEnabled }),
       ...(state.ledger.settings?.jiraTargets === undefined ? {} : { jiraTargets: state.ledger.settings.jiraTargets }),
       ...(state.ledger.settings?.jiraTransitions === undefined ? {} : { jiraTransitions: state.ledger.settings.jiraTransitions }),
     }).then(ok => {

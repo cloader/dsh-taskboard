@@ -7,12 +7,16 @@
 
 - **Jira 外部同步**：可在外部任务同步中直接配置 Jira 站点和认证（[#118](https://github.com/cloader/dsh-taskboard/pull/118)）。感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献。导入、工具和验收共用连接；重新保存账号不会重复导入已有任务。
 
+- **Jira 工具集开关**：默认不向 agent 注入 Jira 工具；在 Jira 外部同步配置中勾选后立即启用，关闭不影响任务同步。
+
 **English**
 
 - **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues and upload attachments for workspaces with backend mappings, and report human acceptance to Jira. Agents can use `jira_*` tools to read, comment and transition issues. Credentials use the DSH credential store; unconfirmed acceptance is retained for manual reconciliation ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
 - **Jira sync and acceptance protection**: fix issue descriptions, pagination and attachment uploads, and reuse the existing card when a board-created issue is synced back. Protect the card against concurrent edits during acceptance; unconfirmed results can be reconciled after checking Jira, and status pulls never bypass human acceptance ([#117](https://github.com/cloader/dsh-taskboard/pull/117)). Thanks to [@cloader](https://github.com/cloader) for the contribution.
 
 - **Jira external sync**: configure the Jira site and authentication directly in external sync ([#118](https://github.com/cloader/dsh-taskboard/pull/118)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution. Import, tools and acceptance share the connection, and resaving the account does not duplicate existing tasks.
+
+- **Jira tool switch**: Jira tools are not injected by default. Enable them in Jira external sync settings; disabling them does not affect task synchronization.
 
 ### 0.10.4 — 2026-12-08
 
