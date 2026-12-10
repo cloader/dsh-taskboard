@@ -34,6 +34,7 @@ export const zh = {
   'ext.reuseLogin': '同步此登录账号的任务',
   'ext.assigneeAccount': '任务处理人账号（禅道 account）',
   'ext.password': '禅道登录密码',
+  'jira.manageConnection': 'Jira 连接管理（可选）',
   'jira.heading': 'Jira 连接',
   'jira.issue': 'Jira 工单',
   'jira.acceptancePending': 'Jira 验收写回待确认',

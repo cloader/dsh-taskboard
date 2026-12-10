@@ -5,26 +5,17 @@ import { ZentaoProvider } from './zentao.ts'
 import { TapdProvider } from './tapd.ts'
 import { JiraProvider } from './jira-provider.ts'
 import { JiraClient } from './jira-client.ts'
+import type { JiraConnectionService, JiraConnectionStatus } from './jira-connection.ts'
 
 const validateNumericProjects = (config: ExternalConfig) => {
   if (config.mappings.some(m => !/^\d+$/.test(m.projectId))) throw new Error('provider requires numeric project IDs')
 }
 
-/**
- * Optional client override for tests; production builds the client from the
- * sync connection's own site and credentials.
- */
-export type JiraClientFactory = () => Promise<JiraClient | undefined>
+/** A draft client or the saved Jira connection, depending on the form. */
+export type JiraClientFactory = (config: ExternalConfig) => Promise<JiraClient | undefined>
 
-/**
- * Build the REST client from the sync connection's own site and credentials.
- *
- * The separate "Jira connection" panel (card → issue, jira_* tools) keeps its
- * own credential; external import is configured entirely in the external sync
- * panel, the way ZenTao is. Cloud uses email + API token, Server/DC either a
- * PAT (username optional) or a username and password.
- */
-export function jiraClientFromConfig(config: ExternalConfig): JiraClient {
+/** Build a client for testing a draft before it is saved. */
+export function jiraClientFromConfig(config: ExternalConfig, request?: typeof fetch): JiraClient {
   const siteUrl = normalizeJiraSiteUrl(config.baseUrl)
   const authType = resolveJiraAuthType(siteUrl)
   const authMode: JiraAuthMode = config.authMode === 'password' ? 'password' : 'token'
@@ -33,7 +24,23 @@ export function jiraClientFromConfig(config: ExternalConfig): JiraClient {
   if (!secret) throw new Error(authMode === 'password' ? 'enter the Jira password' : 'enter the Jira API token')
   if (authType === 'cloud' && authMode === 'password') throw new Error('a Jira Cloud site needs an API token, not a password')
   if (authType === 'cloud' && !account) throw new Error('enter the Jira account email')
-  return new JiraClient({ siteUrl, email: account, apiToken: secret, authType, authMode })
+  return new JiraClient({ siteUrl, email: account, apiToken: secret, authType, authMode }, request)
+}
+
+/** The stored Jira login must describe the same site and authentication identity. */
+export function jiraConnectionMatches(config: ExternalConfig, status: JiraConnectionStatus): boolean {
+  const account = config.authMode === 'password' ? config.credentials.username ?? '' : config.credentials.email ?? ''
+  return status.connected && status.siteUrl === normalizeJiraSiteUrl(config.baseUrl)
+    && status.authMode === config.authMode && (status.email ?? '') === account.trim()
+}
+
+/** A typed draft is tested directly; a saved connection uses the credential seam. */
+export async function jiraClientForExternal(config: ExternalConfig, connection: JiraConnectionService, request?: typeof fetch): Promise<JiraClient> {
+  const secret = config.authMode === 'password' ? config.credentials.password : config.credentials.token
+  if (secret) return jiraClientFromConfig(config, request)
+  const status = await connection.status()
+  if (!jiraConnectionMatches(config, status)) throw new Error('Jira connection changed. Enter the credentials for this site and account.')
+  return connection.requireClient()
 }
 
 /** Add new providers here; synchronization and UI consume descriptors without platform branches. */
@@ -93,11 +100,11 @@ export function createBuiltinProviders(jiraClient?: JiraClientFactory): External
       if (authType === 'cloud' && !config.credentials.email) throw new Error('enter the Jira account email')
     },
     create: async config => {
-      if (jiraClient !== undefined) {
-        const client = await jiraClient()
-        if (client !== undefined) return new JiraProvider(client)
+      const client = await jiraClient?.(config) ?? jiraClientFromConfig(config)
+      if (normalizeJiraSiteUrl(config.baseUrl) !== normalizeJiraSiteUrl(client.siteUrl)) {
+        throw new Error('The configured Jira site differs from the connected site.')
       }
-      return new JiraProvider(jiraClientFromConfig(config))
+      return new JiraProvider(client)
     },
   })
 }

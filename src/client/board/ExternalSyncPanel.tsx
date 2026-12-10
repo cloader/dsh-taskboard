@@ -47,8 +47,12 @@ export function ExternalSyncPanel() {
   const descriptor = status?.providers?.find(p => p.id === providerId)
   const authentication = descriptor?.authModes.find(m => m.id === authMode)
   const effectiveAccount = providerId === 'zentao' && reuseLogin ? (credentials.username ?? '').trim() : account
+  const jiraLoginKey = authMode === 'password' ? 'username' : 'email'
   const canKeepCredentials = status?.config?.provider === providerId && status.config.authMode === authMode
-    && status.config.account === effectiveAccount && status.config.baseUrl === baseUrl.replace(/\/$/, '')
+    && (providerId === 'jira'
+      ? (credentials[jiraLoginKey] ?? '') === (status.credentialValues?.[jiraLoginKey] ?? '')
+      : status.config.account === effectiveAccount)
+    && status.config.baseUrl === baseUrl.replace(/\/$/, '')
   const draft = () => ({ provider: providerId, baseUrl, account: effectiveAccount, authMode, credentials, settings, itemTypes, since, intervalMinutes: Number(interval), importStatus, ...(providerId === 'zentao' ? { mappingMode, includeUnmapped, mappings: mappings.filter(m => includeUnmapped || m.workspaceId) } : { mappings }) })
   const fingerprint = (values = draft()) => JSON.stringify({ ...values,
     itemTypes: [...values.itemTypes].sort(),
@@ -112,6 +116,7 @@ export function ExternalSyncPanel() {
         setBaseUrl(savedBaseUrl)
         setAccount(savedAccount)
         setSavedDraft(fingerprint({ ...draft(), baseUrl: savedBaseUrl, account: savedAccount, credentials: savedCredentials }))
+        if (providerId === 'jira') window.dispatchEvent(new Event('dsh-taskboard:jira-connection-changed'))
       }
       setStatus(next); setMessage(path === '/projects' ? t(providerId === 'zentao' ? (includeUnmapped ? 'ext.unmappedMappingsFound' : 'ext.mappingsFound') : 'ext.projectsFound', { count: (result as ExternalProject[]).length }) : t('ext.success'))
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }

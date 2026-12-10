@@ -32,6 +32,7 @@ export const en: TaskboardDict = {
   'ext.reuseLogin': 'Sync tasks assigned to this login account',
   'ext.assigneeAccount': 'Task assignee account (ZenTao account)',
   'ext.password': 'ZenTao login password',
+  'jira.manageConnection': 'Jira connection management (optional)',
   'jira.heading': 'Jira connection',
   'jira.issue': 'Jira issue',
   'jira.acceptancePending': 'Jira acceptance needs confirmation',

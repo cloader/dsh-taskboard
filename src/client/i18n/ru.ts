@@ -33,6 +33,7 @@ export const ru: TaskboardDict = {
   'ext.reuseLogin': 'Синхронизировать задачи, назначенные на этот логин',
   'ext.assigneeAccount': 'Аккаунт исполнителя задачи (аккаунт ZenTao)',
   'ext.password': 'Пароль ZenTao',
+  'jira.manageConnection': 'Управление подключением Jira (необязательно)',
   'jira.heading': 'Подключение Jira',
   'jira.issue': 'Задача Jira',
   'jira.acceptancePending': 'Подтвердите результат приёмки в Jira',

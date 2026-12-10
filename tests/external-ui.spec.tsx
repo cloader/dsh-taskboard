@@ -69,6 +69,8 @@ describe('provider-driven external UI', () => {
     await act(async () => { panels[0]!.querySelectorAll<HTMLButtonElement>('.dsh-atb-mode-opt')[1]!.click() })
     await act(async () => { tabs[1]!.click() })
     expect(panels[0]!.hidden).toBe(true); expect(panels[1]!.hidden).toBe(false)
+    expect(panels[1]!.querySelector('details .dsh-atb-jira')).not.toBeNull()
+    expect(panels[1]!.querySelector('.dsh-atb-jira-mapping')).not.toBeNull()
     expect(host.querySelector('.dsh-atb-modal-foot')).toBeNull()
     // Scoped to the external-sync section: the external tab also hosts the
     // Jira connection and mapping panels, which have their own selects and

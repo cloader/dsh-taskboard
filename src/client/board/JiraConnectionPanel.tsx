@@ -55,14 +55,24 @@ export function JiraConnectionPanel() {
   const [message, setMessage] = useState('')
 
   useEffect(() => {
-    void jiraRequest<JiraConnectionStatus>('/status')
-      .then(next => {
-        setStatus(next)
-        setSiteUrl(next.siteUrl ?? '')
-        setEmail(next.email ?? '')
-        if (next.authMode !== undefined) setAuthMode(next.authMode)
-      })
-      .catch(error => setMessage(error instanceof Error ? error.message : String(error)))
+    let active = true
+    const refresh = () => {
+      void jiraRequest<JiraConnectionStatus>('/status')
+        .then(next => {
+          if (!active) return
+          setStatus(next)
+          setSiteUrl(next.siteUrl ?? '')
+          setEmail(next.email ?? '')
+          if (next.authMode !== undefined) setAuthMode(next.authMode)
+        })
+        .catch(error => { if (active) setMessage(error instanceof Error ? error.message : String(error)) })
+    }
+    window.addEventListener('dsh-taskboard:jira-connection-changed', refresh)
+    refresh()
+    return () => {
+      active = false
+      window.removeEventListener('dsh-taskboard:jira-connection-changed', refresh)
+    }
   }, [])
 
   const run = async (action: () => Promise<JiraConnectionStatus>) => {
