@@ -9,8 +9,6 @@
  */
 import { useEffect, useState } from 'react'
 import { ExternalSyncPanel } from './ExternalSyncPanel.tsx'
-import { JiraConnectionPanel } from './JiraConnectionPanel.tsx'
-import { JiraMappingPanel } from './JiraMappingPanel.tsx'
 import type { BoardController } from '../controller.ts'
 import type { CatalogModelItem, CatalogPresetItem } from '../../shared/api.ts'
 import { BRANCH_NAME_MODES, DEFAULT_BRANCH_NAME_PREFIX, DEFAULT_COMPLETED_DISPLAY_LIMIT, DEFAULT_DISPATCH_INTERVAL_MS, DEFAULT_ISOLATION, DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_MAX_AGE_MINUTES, DEFAULT_SCHEDULE_MISSED_AFTER_MINUTES, MIN_COMPLETED_DISPLAY_LIMIT, MAX_COMPLETED_DISPLAY_LIMIT, allowClaimFromLinkedRootsOf, branchNameModeOf, branchNamePrefixOf, buildBranchName, completedDisplayLimitOf, defaultPermissionOf, defaultSyncExternalSessionsOf, dispatchIntervalMsOf, maxConcurrentOf, queueMaxAgeMinutesOf, scheduleMissedAfterMinutesOf, type BranchNameMode, type IsolationMode, type PermissionMode } from '../../shared/protocol.ts'
@@ -517,14 +515,6 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
           </section>
         </div>
         <div className="dsh-atb-modal-body" id="dsh-taskboard-settings-panel-external" role="tabpanel" aria-labelledby="dsh-taskboard-settings-tab-external" hidden={section !== 'external'}>
-          <JiraConnectionPanel />
-          <JiraMappingPanel
-            workspaces={state.workspaces ?? []}
-            initial={{
-              targets: state.ledger.settings?.jiraTargets ?? {},
-              transitions: state.ledger.settings?.jiraTransitions ?? {}
-            }}
-          />
           <ExternalSyncPanel />
         </div>
 

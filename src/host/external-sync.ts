@@ -42,6 +42,26 @@ export class ExternalSyncService {
     })
   }
   private now(): number { return this.options.now?.() ?? Date.now() }
+  /**
+   * Fill the sync account from the provider's own identity when the form left
+   * it blank (Jira knows the account behind the credential). The import filter
+   * compares against this value, so guessing it from the login field would
+   * import nothing.
+   */
+  private async resolveAccount(config: ExternalConfig, signal?: AbortSignal): Promise<ExternalConfig> {
+    const provider = await this.provider(config)
+    if (provider.getAccount === undefined) throw new Error('sync account is required')
+    let account: { account: string }
+    try {
+      account = await provider.getAccount(signal ?? AbortSignal.timeout(30_000))
+    } catch (error) {
+      throw new Error('could not resolve the sync account from these credentials', { cause: error })
+    }
+    if (!account.account) throw new Error('provider did not return an account')
+    const next = { ...config, account: account.account }
+    this.registry.get(next.provider).validate?.(next)
+    return next
+  }
   private async load(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.options.file, 'utf8')) as SyncState & Partial<ExternalSyncRecord>
@@ -93,7 +113,8 @@ export class ExternalSyncService {
     if (this.running) throw new Error('sync is running')
     await this.serial(async () => {
       if (this.running) throw new Error('sync is running')
-      const config = normalizeConnection(raw, this.registry, this.state.config)
+      let config = normalizeConnection(raw, this.registry, this.state.config)
+      if (!config.account || this.registry.get(config.provider).descriptor.capabilities.accountDiscovery) config = await this.resolveAccount(config)
       if (config.mappings.some(m => m.workspaceId ? !this.options.workspaceExists(m.workspaceId) : !config.includeUnmapped)) throw new Error('unknown workspace')
       const old = this.state
       this.state = { config }
@@ -190,6 +211,12 @@ export class ExternalSyncService {
     try {
       await this.options.store.load()
       const provider = await this.provider(config)
+      // The provider that can identify its own account (Jira scopes the read
+      // to currentUser()) is authoritative: a hand-typed login name would not
+      // match the assignee display name and would import nothing.
+      let account = config.account
+      if (provider.getAccount !== undefined) account = (await provider.getAccount(signal)).account || account
+      else if (!account) throw new Error('sync account is required')
       let mappings = config.mappings
       if (config.provider === 'zentao' && config.includeUnmapped) {
         if (!provider.listProjects) throw new Error('scope discovery is required for unmapped synchronization')
@@ -238,7 +265,7 @@ export class ExternalSyncService {
             if (task?.status === 'archived') { result.unchanged++; continue }
             const source: ExternalSource = { connectionId: config.id, provider: config.provider, providerName: this.registry.get(config.provider).descriptor.name, item, syncedAt: result.at, conflicts: [] }
             if (!task) {
-              if (item.closed || !(item.assignees ?? [item.assignedTo]).includes(config.account)) continue
+              if (item.closed || !(item.assignees ?? [item.assignedTo]).includes(account)) continue
               const created: TaskRecord = { id: newTaskId(), title: item.title, description: item.description, urgency: item.urgency,
                 workspaceId, prompt: '', status: config.importStatus ?? 'backlog', blocked: false, execution: { mode: 'claim' },
                 isolation: defaultIsolationOf(ledger.settings), permission: defaultPermissionOf(ledger.settings),

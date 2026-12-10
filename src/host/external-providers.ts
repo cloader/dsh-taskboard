@@ -1,24 +1,40 @@
 import type { ExternalConfig } from '../shared/external.ts'
+import { normalizeJiraSiteUrl, resolveJiraAuthType, type JiraAuthMode } from '../shared/jira.ts'
 import { ExternalProviderRegistry } from './external-provider.ts'
 import { ZentaoProvider } from './zentao.ts'
 import { TapdProvider } from './tapd.ts'
 import { JiraProvider } from './jira-provider.ts'
-import type { JiraClient } from './jira-client.ts'
+import { JiraClient } from './jira-client.ts'
 
 const validateNumericProjects = (config: ExternalConfig) => {
   if (config.mappings.some(m => !/^\d+$/.test(m.projectId))) throw new Error('provider requires numeric project IDs')
 }
 
 /**
- * The Jira provider factory.
- *
- * Jira is not created from an ExternalConfig the way the other providers
- * are: its credential lives in the harness credential seam and its site in
- * the plugin's own connection file, so the client comes from the connection
- * service instead. The factory is injected for that reason — the registry
- * stays platform-neutral and the sync engine learns nothing about Jira.
+ * Optional client override for tests; production builds the client from the
+ * sync connection's own site and credentials.
  */
 export type JiraClientFactory = () => Promise<JiraClient | undefined>
+
+/**
+ * Build the REST client from the sync connection's own site and credentials.
+ *
+ * The separate "Jira connection" panel (card → issue, jira_* tools) keeps its
+ * own credential; external import is configured entirely in the external sync
+ * panel, the way ZenTao is. Cloud uses email + API token, Server/DC either a
+ * PAT (username optional) or a username and password.
+ */
+export function jiraClientFromConfig(config: ExternalConfig): JiraClient {
+  const siteUrl = normalizeJiraSiteUrl(config.baseUrl)
+  const authType = resolveJiraAuthType(siteUrl)
+  const authMode: JiraAuthMode = config.authMode === 'password' ? 'password' : 'token'
+  const account = authMode === 'password' ? config.credentials.username ?? '' : config.credentials.email ?? ''
+  const secret = authMode === 'password' ? config.credentials.password ?? '' : config.credentials.token ?? ''
+  if (!secret) throw new Error(authMode === 'password' ? 'enter the Jira password' : 'enter the Jira API token')
+  if (authType === 'cloud' && authMode === 'password') throw new Error('a Jira Cloud site needs an API token, not a password')
+  if (authType === 'cloud' && !account) throw new Error('enter the Jira account email')
+  return new JiraClient({ siteUrl, email: account, apiToken: secret, authType, authMode })
+}
 
 /** Add new providers here; synchronization and UI consume descriptors without platform branches. */
 export function createBuiltinProviders(jiraClient?: JiraClientFactory): ExternalProviderRegistry {
@@ -58,18 +74,30 @@ export function createBuiltinProviders(jiraClient?: JiraClientFactory): External
   }).register({
     descriptor: { id: 'jira', name: 'Jira', scopeLabel: 'ext.jiraProjectKey', defaultBaseUrl: '',
       authModes: [
-        { id: 'token', label: 'ext.jiraApiToken', fields: [{ key: 'email', label: 'ext.jiraAccountEmail', secret: false }, { key: 'token', label: 'ext.jiraApiToken' }] },
+        { id: 'token', label: 'ext.jiraApiToken', fields: [
+          { key: 'email', label: 'ext.jiraAccountEmail', secret: false, optional: true },
+          { key: 'token', label: 'ext.jiraApiToken' },
+        ] },
+        { id: 'password', label: 'ext.usernamePassword', fields: [
+          { key: 'username', label: 'ext.jiraUsername', secret: false },
+          { key: 'password', label: 'ext.jiraPassword' },
+        ] },
       ],
       capabilities: { itemTypes: ['issue'], projectDiscovery: true, accountDiscovery: true, pagination: 'cursor', incremental: false } },
     validate: config => {
       if (config.mappings.some(m => !/^[A-Za-z][A-Za-z0-9_]*$/.test(m.projectId))) {
         throw new Error('Jira mapping IDs must be project keys, e.g. ENG')
       }
+      const authType = resolveJiraAuthType(config.baseUrl)
+      if (authType === 'cloud' && config.authMode === 'password') throw new Error('a Jira Cloud site needs an API token, not a password')
+      if (authType === 'cloud' && !config.credentials.email) throw new Error('enter the Jira account email')
     },
-    create: async () => {
-      const client = await jiraClient?.()
-      if (client === undefined) throw new Error('Jira is not connected')
-      return new JiraProvider(client)
+    create: async config => {
+      if (jiraClient !== undefined) {
+        const client = await jiraClient()
+        if (client !== undefined) return new JiraProvider(client)
+      }
+      return new JiraProvider(jiraClientFromConfig(config))
     },
   })
 }

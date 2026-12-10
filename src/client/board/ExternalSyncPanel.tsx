@@ -61,7 +61,7 @@ export function ExternalSyncPanel() {
   }, [status, savedDraft, currentDraft])
   const selectProvider = (p: ProviderDescriptor) => {
     setProviderId(p.id); setBaseUrl(p.defaultBaseUrl); setAuthMode(p.authModes[0]!.id)
-    setReuseLogin(true); setMappingMode('project'); setIncludeUnmapped(false)
+    setReuseLogin(true); setMappingMode('project'); setIncludeUnmapped(false); setAccount('')
     setCredentials({}); setSettings(Object.fromEntries((p.settingsFields ?? []).map(f => [f.key, f.defaultValue])))
     setItemTypes([p.capabilities.itemTypes[0]!]); setProjects([]); setProjectsLoaded(false); setMappings(p.id === 'zentao' ? [] : [{ projectId: '', workspaceId: '' }])
   }
@@ -106,8 +106,12 @@ export function ExternalSyncPanel() {
       const next = await externalRequest<Status>('')
       if (path === '/config') {
         const savedCredentials = next.credentialValues ?? {}
+        const savedBaseUrl = next.config?.baseUrl ?? baseUrl
+        const savedAccount = next.config?.account ?? account
         setCredentials(savedCredentials)
-        setSavedDraft(fingerprint({ ...draft(), credentials: savedCredentials }))
+        setBaseUrl(savedBaseUrl)
+        setAccount(savedAccount)
+        setSavedDraft(fingerprint({ ...draft(), baseUrl: savedBaseUrl, account: savedAccount, credentials: savedCredentials }))
       }
       setStatus(next); setMessage(path === '/projects' ? t(providerId === 'zentao' ? (includeUnmapped ? 'ext.unmappedMappingsFound' : 'ext.mappingsFound') : 'ext.projectsFound', { count: (result as ExternalProject[]).length }) : t('ext.success'))
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }
@@ -122,7 +126,7 @@ export function ExternalSyncPanel() {
       <label>{t('ext.url')}<input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} /></label>
       {providerId !== 'zentao' && <>
         <label>{t('ext.account')}<input value={account} onChange={e => setAccount(e.target.value)} /></label>
-        {!descriptor?.capabilities.accountDiscovery && <p>{t('ext.manualAccount')}</p>}
+        <p>{t(descriptor?.capabilities.accountDiscovery ? 'ext.accountAuto' : 'ext.manualAccount')}</p>
       </>}
       <label>{t('ext.authMode')}<select value={authMode} onChange={e => { setAuthMode(e.target.value); setCredentials({}) }}>
         {descriptor?.authModes.map(m => <option key={m.id} value={m.id}>{t(m.label)}</option>)}

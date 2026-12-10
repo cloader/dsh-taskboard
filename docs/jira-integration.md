@@ -31,9 +31,13 @@ dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 
 ```text
 看板 → 🛠 设置 → 外部同步
-├── 上半部分：「Jira 连接」区块（连站点）
-└── 下半部分：「Jira 映射」面板（项目、issue 类型、状态列）
+└── 「外部任务同步」面板（任务来源选 Jira，把 issue 导入成卡片）
 ```
+
+Jira 导入与 ZenTao 一样在「外部任务同步」里独立配置：服务地址、认证方式、
+凭据都填在这一面板。设置页**不再显示**「Jira 连接」和「Jira 项目映射」表单；
+相关后端能力（`jira_*` 工具、卡片 ↔ issue 同步）仍保留，继续读取已保存的
+`jiraTargets` / `jiraTransitions` 配置。
 
 > **升级提示**：如果你的版本报 `declares no dsh.bundle`，说明包没有声明 bundle，
 > 装上了也不会生效（不会进 `dsh.profile.bundles`，挂载插件的那行不会被插入）。
@@ -41,7 +45,10 @@ dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 
 ## 配置 Jira 连接
 
-设置 → 外部同步 → 「Jira 连接」区块，填站点地址和账号，再按部署类型选择登录方式。
+> 设置页已移除「Jira 连接」表单；该后台连接能力仍在（凭据 seam、`jira_*` 工具、
+> 卡片 ↔ issue 同步）。外部导入请用「外部任务同步」面板，见上文。
+
+原界面流程（供参考）：设置 → 外部同步 → 「Jira 连接」区块，填站点地址和账号，再按部署类型选择登录方式。
 
 **部署类型自动判定**，不需要你选：
 
@@ -87,9 +94,14 @@ Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝�
 ### 把 Jira issue 导入成卡片
 
 1. 设置 → 外部同步 → 任务来源选 **Jira**
-2. 点「同步项目」列出站点的所有 Jira 项目
-3. 每个项目选一个本地项目（工作区），可加多行
-4. 保存配置 → 「立即同步」
+2. 填 Jira 站点地址，认证方式二选一：
+   - **Jira API Token**：Cloud 填账号邮箱 + API Token；Server/DC 可只填 PAT（用户名留空即 Bearer）
+   - **用户名和密码**：Server/DC 私有化部署用（Cloud 不接受密码，会明确报错）
+3. 「同步账号」可留空，保存时自动取凭据对应的 Jira 用户显示名（导入按它匹配指派人）；
+   也可以手填，或保存后点「识别当前账号」
+4. 点「同步项目」列出站点的所有 Jira 项目
+5. 每个项目选一个本地项目（工作区），可加多行
+6. 保存配置 → 「立即同步」
 
 导入规则：
 
@@ -102,6 +114,8 @@ Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝�
   与本地改动冲突时进冲突面板，由你决定采纳哪边
 
 ### 看板 → Jira：新建卡片会建 issue
+
+> 设置页已移除「Jira 项目映射」表单；已保存的 `jiraTargets` / `jiraTransitions` 仍生效。
 
 在设置 → 外部同步 → **Jira 映射**里给每个工作区配好 Jira 项目后：
 
@@ -192,13 +206,13 @@ agent 有 5 个 Jira 工具，和 `taskboard_*` 并列：
 
 ## 凭据存放
 
-密钥存在 **DSH 凭据仓库**（`ctx.credentials`），记录键 `xmsme-taskboard/jira`：
+密钥存在 **DSH 凭据仓库**（`ctx.credentials`），记录键 `dsh-taskboard/jira`：
 
 ```yaml
 # ~/.dsh/.credentials.yaml
 version: 1
 records:
-  xmsme-taskboard/jira:
+  dsh-taskboard/jira:
     kind: grant
     payload:
       token: 你的 API Token 或密码

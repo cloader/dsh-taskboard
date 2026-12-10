@@ -9,7 +9,7 @@
  * contributes its text children rather than being dropped: losing a paragraph
  * silently is worse than rendering it as plain text.
  *
- * @module xmsme-taskboard/host/jira-adf
+ * @module dsh-taskboard/host/jira-adf
  */
 
 type AdfNode = Record<string, unknown>

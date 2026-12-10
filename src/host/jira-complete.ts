@@ -7,7 +7,7 @@
  * first, so a transition that rejects the issue (a missing required
  * screen field) does not leave the report nowhere.
  *
- * @module xmsme-taskboard/host/jira-complete
+ * @module dsh-taskboard/host/jira-complete
  */
 import type { JiraClient } from './jira-client.ts'
 import type { JiraTransition } from '../shared/jira.ts'

@@ -11,7 +11,7 @@
  * - a REF (`JIRA_API_TOKEN`) is an environment-variable-shaped name whose
  *   value the harness resolves, so a value can come from the launch
  *   environment without being stored at all;
- * - a RECORD (`xmsme-taskboard/jira`) is this plugin's own durable slot, and
+ * - a RECORD (`dsh-taskboard/jira`) is this plugin's own durable slot, and
  *   only this plugin can interpret its payload.
  *
  * The connection itself (site URL, account, auth type) is not a secret, so it
@@ -23,13 +23,13 @@
  * imports on purpose, and the seam's grammar below is part of its published
  * contract, so it is reproduced here instead of imported.
  *
- * @module xmsme-taskboard/host/jira-credentials
+ * @module dsh-taskboard/host/jira-credentials
  */
 import { readFile, rename, writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 /** The credential record this plugin owns: `<scope>/<id>`. */
-export const JIRA_RECORD_KEY = 'xmsme-taskboard/jira'
+export const JIRA_RECORD_KEY = 'dsh-taskboard/jira'
 
 /** The token reference a user may set in the environment instead. */
 export const JIRA_TOKEN_REF = 'JIRA_API_TOKEN'

@@ -9,7 +9,7 @@
  * user-chosen flag, so a Cloud site cannot be driven against the v2 REST
  * surface (those endpoints answer 410 there).
  *
- * @module xmsme-taskboard/host/jira-types
+ * @module dsh-taskboard/host/jira-types
  */
 
 /** Cloud uses email + API token; Server/DC uses a username + PAT. */

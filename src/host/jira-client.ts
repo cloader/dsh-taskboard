@@ -5,7 +5,7 @@
  * this module, so the auth header, the version prefix, the error shape and
  * the pagination rules live in exactly one place.
  *
- * @module xmsme-taskboard/host/jira-client
+ * @module dsh-taskboard/host/jira-client
  */
 import { adfToMarkdown } from './jira-adf.ts'
 import {
@@ -341,7 +341,7 @@ export class JiraClient {
     file: { name: string; mime: string; bytes: Uint8Array },
     signal?: AbortSignal
   ): Promise<string | undefined> {
-    const boundary = `----xmsmeJira${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+    const boundary = `----dshJira${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
     const head = new TextEncoder().encode(
       `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${file.name.replace(/"/g, '')}"\r\n` +

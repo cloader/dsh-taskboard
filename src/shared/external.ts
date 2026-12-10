@@ -5,7 +5,7 @@ export type ProviderDescriptor = {
   scopeLabel: string
   defaultBaseUrl: string
   settingsFields?: Array<{ key: string; label: string; defaultValue: string }>
-  authModes: Array<{ id: string; label: string; fields: Array<{ key: string; label: string; secret?: boolean }> }>
+  authModes: Array<{ id: string; label: string; fields: Array<{ key: string; label: string; secret?: boolean; optional?: boolean }> }>
   capabilities: { itemTypes: string[]; projectDiscovery: boolean; accountDiscovery: boolean; pagination: 'page' | 'cursor'; incremental: boolean }
 }
 export type ExternalConnection = {

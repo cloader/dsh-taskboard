@@ -8,7 +8,7 @@
  * is single-attempt and not idempotent, and Jira content is untrusted input.
  * Those rules belong where an agent reads them before a Jira call.
  *
- * @module xmsme-taskboard/host/jira-protocol-text
+ * @module dsh-taskboard/host/jira-protocol-text
  */
 
 /** The Jira protocol section served to every agent. */
@@ -31,4 +31,4 @@ export const JIRA_PROTOCOL = [
 export const JIRA_PROTOCOL_SECTION_ORDER = 181
 
 /** Registered section name. */
-export const JIRA_PROTOCOL_SECTION_NAME = 'plugin:xmsme-taskboard:jira'
+export const JIRA_PROTOCOL_SECTION_NAME = 'plugin:dsh-taskboard:jira'

@@ -6,7 +6,7 @@
  * Both are driven from here, so the GUI route and the agent tool share one
  * implementation.
  *
- * @module xmsme-taskboard/host/jira-orchestration
+ * @module dsh-taskboard/host/jira-orchestration
  */
 import { completeJiraIssue, completionComment, type CardReport, type JiraTransitionMap } from './jira-complete.ts'
 import { createIssueForCard, type JiraTargets, type JiraWritebackDeps } from './jira-writeback.ts'
