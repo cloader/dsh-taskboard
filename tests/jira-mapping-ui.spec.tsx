@@ -24,9 +24,11 @@ const host = (): HTMLElement => {
 describe('the Jira mapping panel', () => {
   it('saves the mapping and reports how many cards the reverse sync moved', async () => {
     const calls: string[] = []
+    let request: RequestInit | undefined
     vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push(`${init?.method ?? 'GET'} ${String(input)}`)
       if (String(input).endsWith('/jira/reverse-sync')) {
+        request = init
         return new Response(JSON.stringify({ ok: true, value: { moved: [{ taskId: 'a' }] } }), { status: 200 })
       }
       return new Response(JSON.stringify({ ok: true, value: {} }), { status: 200 })
@@ -52,6 +54,8 @@ describe('the Jira mapping panel', () => {
     await act(async () => { reverse.click() })
 
     await waitFor(() => expect(calls.some(call => call === 'POST /dsh-taskboard/jira/reverse-sync')).toBe(true))
+    expect(request?.headers).toEqual({ 'Content-Type': 'application/json' })
+    expect(request?.body).toBe('{}')
     await waitFor(() => expect(container.textContent).toContain('1'))
   })
 })

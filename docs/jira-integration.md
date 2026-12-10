@@ -23,7 +23,7 @@ Jira 集成随任务看板插件一起提供，不需要单独的包。
 dsh plugin --profile web add dsh-taskboard
 
 # 从本地仓库（开发）
-cd dsh-taskboard && pnpm install && pnpm run build
+cd dsh-taskboard && npm ci && npm run build
 dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 ```
 
@@ -87,7 +87,7 @@ Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝�
 ### 把 Jira issue 导入成卡片
 
 1. 设置 → 外部同步 → 任务来源选 **Jira**
-2. 点「同步项目」列出站点的所有 Jira 项目
+2. 面板自动使用上方已连接的 Jira 站点和账号，点「同步项目」列出站点的 Jira 项目
 3. 每个项目选一个本地项目（工作区），可加多行
 4. 保存配置 → 「立即同步」
 
@@ -107,7 +107,7 @@ Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝�
 
 - 新建的看板卡片会**自动建一个 Jira issue**，issue key 回写到卡片上
 - issue 的标题 = 卡片标题，正文 = 卡片描述 + 执行提示 + 验收清单
-- 卡片里的图片会作为**附件**上传到 issue
+- 卡片里的本地图片会作为**附件**上传，正文保留附件名称；可在 Jira 的附件列表查看图片
 - 新建的 issue **不指派人**——谁来做由 Jira 上的流程决定
 
 没配 Jira 映射的工作区不会建 issue，这是正常的配置状态，不会报错。
@@ -121,9 +121,10 @@ Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝�
 
 评论先发、转场后做：万一转场失败，工作记录已经留在 issue 上了。
 
-**写回失败时卡片不会变成「已完成」**，而是留在「待验收」并显示错误原因——
-看板不会假装事情做完了。Jira 写操作是单次、不幂等的，失败后请先读 issue 确认状态，
-不要盲目重试。
+**写回未确认时卡片留在「待验收」**，并保留待确认标记。请先检查 Jira 的状态和评论：
+如果已处理，可以在卡片详情中确认 Jira 已处理并完成卡片；如果需要重试，先解除锁定。
+服务中断时，待确认标记会保留；写回可能仍在运行时需等待一分钟才能手动解除。
+Jira 写操作不是幂等操作，请勿在检查之前重试。
 
 ### 看板列 ↔ Jira 状态的映射
 
@@ -132,7 +133,7 @@ Cloud 没有密码登录，只接受 API Token；填了密码会被明确拒绝�
 | 看板列 | 用途 |
 | --- | --- |
 | `inReview` | issue 进入这个工作流状态时，看板卡片移到「待验收」 |
-| `done` | issue 进入这个工作流状态时，看板卡片可以「完成」 |
+| `done` | 人工验收卡片时，写回 Jira 的目标状态 |
 
 映射用的是 **Jira 状态的显示名**（比如 `Ready for review`、`Done`），不是内部 id——
 id 不透明且每个部署都不一样。
@@ -143,7 +144,7 @@ id 不透明且每个部署都不一样。
 issue 状态和看板列对一下：
 
 - issue 到了 `inReview` 状态 → 正在做的卡片移到「待验收」
-- issue 到了 `done` 状态 → **只有已经在「待验收」的卡片**能移到「已完成」
+- issue 到了 `done` 状态 → 卡片仍需在看板上由人验收完成
 
 这条规则是刻意的：**看板的完成权在人手里**。Jira 的状态不能绕过人工验收，
 所以一个还在排队的卡片不会因为 Jira 变了状态就自己跳到「已完成」。
@@ -192,13 +193,13 @@ agent 有 5 个 Jira 工具，和 `taskboard_*` 并列：
 
 ## 凭据存放
 
-密钥存在 **DSH 凭据仓库**（`ctx.credentials`），记录键 `xmsme-taskboard/jira`：
+密钥存在 **DSH 凭据仓库**（`ctx.credentials`），记录键 `dsh-taskboard/jira`：
 
 ```yaml
 # ~/.dsh/.credentials.yaml
 version: 1
 records:
-  xmsme-taskboard/jira:
+  dsh-taskboard/jira:
     kind: grant
     payload:
       token: 你的 API Token 或密码
@@ -210,7 +211,10 @@ records:
 `authMode` 缺省按 `token` 处理。站点地址与账号（非密文）另存在
 `~/.dsh/dsh-taskboard-jira.json`。
 
-也可以完全用环境变量，不落盘：
+早期集成使用的 `xmsme-taskboard/jira` 记录仍可读取；重新连接后会使用本插件自己的记录。
+旧记录可能同时属于该分支插件，不会自动删除，可在 DSH 凭据管理中单独检查和撤销。
+
+如果已提供站点配置且没有保存记录，凭据服务也可以从以下环境变量解析登录信息；站点地址与账号配置仍保存在插件配置文件中：
 
 | 变量 | 用途 |
 | --- | --- |
@@ -218,6 +222,8 @@ records:
 | `JIRA_EMAIL` | 账号邮箱（Cloud）或登录名（Server/DC） |
 | `JIRA_USERNAME` | 密码登录的用户名 |
 | `JIRA_PASSWORD` | 密码登录的密码 |
+
+设置面板中的「连接」会验证并保存输入的凭据；仅使用环境变量时需要事先提供站点配置。
 
 为什么不自己存一份密文：DSH 已经有凭据仓库，插件再存一份就得自己实现加密，
 而且密钥的两份副本里删掉一份，另一份还留着。放在仓库里，用户在同一个地方

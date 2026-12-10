@@ -162,7 +162,9 @@ function renderBlock(node: AdfNode): string {
         return `| ${columns.map(cell => renderInline(cell.content).replace(/\|/g, '\\|')).join(' | ')} |`
       })
       const header = cells[0] ?? '| |'
-      const divider = `|${(header.match(/\|/g)?.length ?? 2) - 1}${'---|'}`
+      const firstRow = rows[0] && typeof rows[0] === 'object' ? rows[0] as AdfNode : {}
+      const columnCount = Array.isArray(firstRow.content) ? firstRow.content.length : 1
+      const divider = `| ${Array(Math.max(1, columnCount)).fill('---').join(' | ')} |`
       return [header, divider, ...cells.slice(1)].join('\n')
     }
     case 'mediaSingle':
@@ -179,16 +181,11 @@ function collectMediaUrls(node: AdfNode): string[] {
   const walk = (value: unknown): void => {
     if (!value || typeof value !== 'object') return
     const record = value as AdfNode
-    if (record.type === 'media' && Array.isArray(record.attrs)) {
-      for (const entry of record.attrs) {
-        if (!entry || typeof entry !== 'object') continue
-        const attrs = entry as Record<string, unknown>
-        const type = fieldString(attrs, 'type')
-        if (type !== 'file' && type !== 'image') continue
-        const url = fieldString(attrs, 'url')
-        if (!url) continue
-        urls.push(`![${fieldString(attrs, 'alt').replace(/[[\]]/g, '')}](${url})`)
-      }
+    if (record.type === 'media') {
+      const attrs = fieldRecord(record, 'attrs')
+      const url = fieldString(attrs, 'url')
+      if (/^https?:\/\//i.test(url)) urls.push(`![${fieldString(attrs, 'alt').replace(/[[\]]/g, '')}](${url})`)
+      else if (fieldString(attrs, 'id')) urls.push(`[Jira attachment: ${fieldString(attrs, 'id')}]`)
     }
     for (const child of Array.isArray(record.content) ? record.content : []) walk(child)
   }

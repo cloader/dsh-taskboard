@@ -9,6 +9,11 @@
  */
 import { useEffect, useState } from 'react'
 import { useT } from '../i18n/runtime.ts'
+import { normalizeJiraSiteUrl, resolveJiraAuthType } from '../../shared/jira.ts'
+
+function isServerSite(value: string): boolean {
+  try { return resolveJiraAuthType(normalizeJiraSiteUrl(value)) === 'server' } catch { return false }
+}
 
 /** The connection state the host reports; never carries the secret. */
 export type JiraConnectionStatus = {
@@ -70,6 +75,7 @@ export function JiraConnectionPanel() {
       setEmail(next.email ?? '')
       setToken('')
       setPassword('')
+      window.dispatchEvent(new Event('dsh-taskboard:jira-connection-changed'))
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
     } finally {
@@ -79,14 +85,20 @@ export function JiraConnectionPanel() {
 
   // The deployment decides the available modes: Cloud has no password
   // login, and a Server/DC site may have disabled token creation.
-  const server = status?.authType === 'server'
+  const server = isServerSite(siteUrl)
   const secret = authMode === 'password' ? password : token
-  const canConnect = Boolean(siteUrl) && Boolean(secret) && (authMode === 'password' || server || Boolean(email))
+  const canConnect = Boolean(siteUrl.trim()) && Boolean(secret) && (authMode === 'password' ? Boolean(email.trim()) : server || Boolean(email.trim()))
 
   return <section className="dsh-atb-diag-sec dsh-atb-jira">
     <h4>{t('jira.heading')}</h4>
     <p>{t('jira.hint')}</p>
-    <label>{t('jira.siteUrl')}<input value={siteUrl} placeholder="https://team.atlassian.net" onChange={e => setSiteUrl(e.target.value)} /></label>
+    <label>{t('jira.siteUrl')}<input value={siteUrl} placeholder="https://team.atlassian.net" onChange={e => {
+      const next = e.target.value
+      setSiteUrl(next)
+      setToken('')
+      setPassword('')
+      if (!isServerSite(next)) setAuthMode('token')
+    }} /></label>
     {server && <label>{t('jira.authMode')}
       <select value={authMode} onChange={e => setAuthMode(e.target.value === 'password' ? 'password' : 'token')}>
         <option value="token">{t('jira.authModeToken')}</option>
