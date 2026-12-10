@@ -58,7 +58,7 @@ export function createBuiltinProviders(jiraClient?: JiraClientFactory): External
   }).register({
     descriptor: { id: 'jira', name: 'Jira', scopeLabel: 'ext.jiraProjectKey', defaultBaseUrl: '',
       authModes: [
-        { id: 'token', label: 'ext.jiraApiToken', fields: [{ key: 'email', label: 'ext.jiraAccountEmail', secret: false }, { key: 'token', label: 'ext.jiraApiToken' }] },
+        { id: 'token', label: 'ext.jiraApiToken', fields: [] },
       ],
       capabilities: { itemTypes: ['issue'], projectDiscovery: true, accountDiscovery: true, pagination: 'cursor', incremental: false } },
     validate: config => {
@@ -66,9 +66,12 @@ export function createBuiltinProviders(jiraClient?: JiraClientFactory): External
         throw new Error('Jira mapping IDs must be project keys, e.g. ENG')
       }
     },
-    create: async () => {
+    create: async config => {
       const client = await jiraClient?.()
       if (client === undefined) throw new Error('Jira is not connected')
+      if (config.baseUrl.replace(/\/$/, '') !== client.siteUrl.replace(/\/$/, '')) {
+        throw new Error('The configured Jira site differs from the connected site. Reconfigure the sync mapping.')
+      }
       return new JiraProvider(client)
     },
   })

@@ -338,6 +338,7 @@ export class TaskStore {
   async mutate(
     kind: LedgerChange['kind'],
     mutator: (ledger: TaskLedger) => TaskRecord[] | undefined,
+    options?: { jiraAcceptanceId?: string },
   ): Promise<{ ledger: TaskLedger; changed: readonly TaskRecord[] }> {
     const run = async (): Promise<{ ledger: TaskLedger; changed: readonly TaskRecord[] }> => {
       await this.load()
@@ -353,6 +354,16 @@ export class TaskStore {
         const draft: TaskLedger = structuredClone(this.ledger)
         const changed = mutator(draft)
         if (changed === undefined) return { ledger: deepFreeze(structuredClone(this.ledger)), changed: [] }
+        // A Jira acceptance reserves only its own card while the remote write
+        // runs. Other cards remain writable, including from other host processes.
+        for (const previousTask of this.ledger.tasks) {
+          const reservation = previousTask.jiraAcceptance
+          if (!reservation || reservation.id === options?.jiraAcceptanceId) continue
+          const nextTask = draft.tasks.find(task => task.id === previousTask.id)
+          if (JSON.stringify(nextTask) !== JSON.stringify(previousTask)) {
+            throw new Error('Error: invalid_input: Jira acceptance is pending; check Jira before changing this task')
+          }
+        }
         for (const task of changed) pruneExecutions(task)
         draft.revision += 1
         await persistAtomic(file, JSON.stringify(draft))

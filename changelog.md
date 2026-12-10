@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+### 未发布 / Unreleased
+
+- **Jira 集成**：连接 Jira Cloud 或 Server/Data Center，将分配给当前账号的 issue 导入看板，按项目映射为新卡片创建 issue 和上传附件，并在人工验收时写回；Agent 可通过 `jira_*` 工具查询、评论和转换状态。凭据复用 DSH 凭据仓库；验收结果未确认时保留卡片并提示先核对 Jira（[#116](https://github.com/cloader/dsh-taskboard/pull/116)）。感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献。
+
+**English**
+
+- **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues and upload attachments for mapped workspaces, and report human acceptance to Jira. Agents can use `jira_*` tools to read, comment and transition issues. Credentials use the DSH credential store; unconfirmed acceptance is retained for manual reconciliation ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
+
 ### 0.10.4 — 2026-12-08
 
 - **外部台账热更新**：其他进程通过 `TaskStore` 写入任务后，运行中的看板、Agent 工具和调度器可自动读取变更，无需重启 DSH；看板通过 SSE 更新，定时任务可由调度器发现。处理启动读取与文件替换并发、写入前重载通知、锁竞争和临时读取错误，保留最近一次有效快照，并在异常后重试（[#114](https://github.com/cloader/dsh-taskboard/pull/114)）。感谢 [@monkey-sking](https://github.com/monkey-sking) 的贡献。

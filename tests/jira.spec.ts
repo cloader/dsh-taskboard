@@ -110,6 +110,19 @@ describe('ADF conversion', () => {
     const adf = { type: 'doc', content: [{ type: 'futureNode', content: [{ type: 'text', text: 'kept' }] }] }
     expect(adfToMarkdown(adf)).toBe('kept')
   })
+
+  it('preserves table columns and identifies Jira media without a public URL', () => {
+    const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] })
+    const doc = { type: 'doc', content: [
+      { type: 'table', content: [{ type: 'tableRow', content: [
+        { type: 'tableHeader', content: [paragraph('a|b')] }, { type: 'tableHeader', content: [paragraph('c')] }
+      ] }] },
+      { type: 'mediaSingle', content: [{ type: 'media', attrs: { type: 'file', id: 'media-id' } }] }
+    ] }
+    const text = adfToMarkdown(doc)!
+    expect(text).toContain('| a\\|b | c |\n| --- | --- |')
+    expect(text).toContain('[Jira attachment: media-id]')
+  })
 })
 
 describe('Jira site identity', () => {
@@ -148,6 +161,27 @@ describe('Jira site identity', () => {
 })
 
 describe('Jira client', () => {
+  it('accepts the empty 204 response returned by a successful transition', async () => {
+    const mock = (async () => new Response(null, { status: 204 })) as typeof fetch
+    await expect(new JiraClient(cloudSite, mock).transition('ENG-1', '31')).resolves.toBeUndefined()
+  })
+
+  it('sends attachment bytes in the multipart request body', async () => {
+    let sent: RequestInit | undefined
+    const mock = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent = init
+      return json([])
+    }) as typeof fetch
+    await new JiraClient(cloudSite, mock).uploadAttachment('ENG-1', { name: 'a.png', mime: 'image/png', bytes: new Uint8Array([1, 2, 3]) })
+    expect(sent?.body).toBeInstanceOf(Uint8Array)
+    expect(Array.from(sent?.body as Uint8Array)).toContain(3)
+  })
+
+  it('includes issue descriptions in search results', async () => {
+    const mock = (async () => json({ issues: [issueRecord({ description: 'The requirement' })], isLast: true })) as typeof fetch
+    const issues = await new JiraClient(serverSite, mock).searchIssues('project = ENG')
+    expect(issues[0]?.description).toBe('The requirement')
+  })
   it('reads one issue with its description converted to Markdown', async () => {
     const mock = (async () =>
       json({
@@ -201,6 +235,52 @@ describe('Jira client', () => {
     const issues = await new JiraClient(serverSite, mock).searchIssues('project = ENG', 10)
     expect(path).toBe('/rest/api/2/search')
     expect(issues[0]?.key).toBe('ENG-1')
+  })
+
+  it('walks Server/DC pages even when the site returns fewer than requested', async () => {
+    const starts: number[] = []
+    const mock = (async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      const start = Number(url.searchParams.get('startAt'))
+      starts.push(start)
+      const count = Math.min(20, 45 - start)
+      return json({ total: 45, issues: Array.from({ length: count }, () => issueRecord()) })
+    }) as typeof fetch
+    const issues = await new JiraClient(serverSite, mock).searchIssues('project = ENG', 100)
+    expect(issues).toHaveLength(45)
+    expect(starts).toEqual([0, 20, 40])
+  })
+
+  it('sends a project key and readable Cloud ADF paragraphs when creating an issue', async () => {
+    let payload: Record<string, any> = {}
+    const mock = (async (_input: string | URL | Request, init?: RequestInit) => {
+      payload = JSON.parse(String(init?.body))
+      return json({ id: '1', key: 'ENG-1' }, 201)
+    }) as typeof fetch
+    await new JiraClient(cloudSite, mock).createIssue({ projectId: 'ENG', issueTypeId: '1', title: 'Task', description: 'first\n\nsecond' })
+    expect(payload.fields.project).toEqual({ key: 'ENG' })
+    expect(payload.fields.description.content).toEqual([
+      { type: 'paragraph', content: [{ type: 'text', text: 'first' }] },
+      { type: 'paragraph' },
+      { type: 'paragraph', content: [{ type: 'text', text: 'second' }] }
+    ])
+  })
+
+  it('reads the Jira priority API array', async () => {
+    const mock = (async () => json([{ id: '2', name: 'High' }])) as typeof fetch
+    expect(await new JiraClient(cloudSite, mock).listPriorities()).toEqual([{ id: '2', name: 'High' }])
+  })
+
+  it('loads every Jira comment page', async () => {
+    const starts: number[] = []
+    const mock = (async (input: string | URL | Request) => {
+      const start = Number(new URL(String(input)).searchParams.get('startAt'))
+      starts.push(start)
+      const ids = start === 0 ? ['1', '2'] : ['3']
+      return json({ total: 3, comments: ids.map(id => ({ id, body: `comment ${id}`, created: '2026-01-01' })) })
+    }) as typeof fetch
+    expect((await new JiraClient(serverSite, mock).listComments('ENG-1')).map(comment => comment.id)).toEqual(['1', '2', '3'])
+    expect(starts).toEqual([0, 2])
   })
 
   it('reports the HTTP status without the server body', async () => {
@@ -266,7 +346,7 @@ describe('Jira provider', () => {
       urgency: 'urgent',
       status: 'Done',
       assignedTo: 'Alice',
-      assignees: ['Alice'],
+      assignees: ['acc-1', 'Alice'],
       closed: true
     })
   })

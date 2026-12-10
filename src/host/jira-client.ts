@@ -24,9 +24,10 @@ import {
   type JiraUser
 } from '../shared/jira.ts'
 
-/** The fields a list read needs; a detail read adds the description. */
+/** The fields required for both search imports and detail reads. */
 const LIST_FIELDS = [
   'summary',
+  'description',
   'project',
   'issuetype',
   'status',
@@ -77,6 +78,8 @@ export class JiraClient {
 
   /** One authenticated JSON request. */
   async send<T>(path: string, init?: RequestInit, signal?: AbortSignal): Promise<T> {
+    const requestSignal = signal ?? AbortSignal.timeout(15_000)
+    requestSignal.throwIfAborted()
     const response = await this.transport(this.site.siteUrl + path, {
       ...init,
       headers: {
@@ -86,12 +89,13 @@ export class JiraClient {
         ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...init?.headers
       },
-      ...(signal === undefined ? {} : { signal })
+      signal: requestSignal
     })
     if (!response.ok) {
       await response.body?.cancel()
       throw new JiraApiError(`Jira request failed (HTTP ${response.status})`, response.status)
     }
+    if (response.status === 204 || response.status === 205) return undefined as T
     try {
       return (await response.json()) as T
     } catch {
@@ -146,13 +150,14 @@ export class JiraClient {
   async searchIssues(jql: string, limit = 50, signal?: AbortSignal): Promise<JiraIssue[]> {
     const issues: JiraIssue[] = []
     if (this.site.authType === 'server') {
-      const query = new URLSearchParams({ jql, maxResults: String(Math.min(limit, PAGE_SIZE)), fields: LIST_FIELDS.join(',') })
-      const response = jiraRecord(
-        await this.send(this.apiPath(`/search?${query.toString()}`), undefined, signal)
-      )
-      const rows = Array.isArray(response.issues) ? response.issues : []
-      for (const row of rows.slice(0, limit)) issues.push(mapIssue(this.site, jiraRecord(row)))
-      return issues
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const query = new URLSearchParams({ jql, startAt: String(issues.length), maxResults: String(Math.min(limit - issues.length, PAGE_SIZE)), fields: LIST_FIELDS.join(',') })
+        const response = jiraRecord(await this.send(this.apiPath(`/search?${query.toString()}`), undefined, signal))
+        const rows = Array.isArray(response.issues) ? response.issues : []
+        for (const row of rows.slice(0, limit - issues.length)) issues.push(mapIssue(this.site, jiraRecord(row)))
+        if (issues.length >= limit || rows.length === 0 || (typeof response.total === 'number' && issues.length >= response.total) || (typeof response.total !== 'number' && rows.length < PAGE_SIZE)) return issues
+      }
+      throw new JiraApiError('Jira issue search exceeded the page limit', null)
     }
     let nextPageToken: string | undefined
     const seenTokens = new Set<string>()
@@ -190,7 +195,7 @@ export class JiraClient {
 
   /** Read one issue, with its description converted to Markdown. */
   async getIssue(key: string, signal?: AbortSignal): Promise<JiraIssue | undefined> {
-    const query = new URLSearchParams({ fields: [...LIST_FIELDS, 'description'].join(',') })
+    const query = new URLSearchParams({ fields: LIST_FIELDS.join(',') })
     const raw = await this.send<unknown>(
       this.apiPath(`/issue/${encodeURIComponent(key)}?${query.toString()}`),
       undefined,
@@ -201,22 +206,27 @@ export class JiraClient {
     })
     if (raw === undefined) return undefined
     const record = jiraRecord(raw)
-    const issue = mapIssue(this.site, record)
-    const description = adfToMarkdown(jiraRecord(record.fields).description)
-    return { ...issue, ...(description === undefined ? {} : { description }) }
+    return mapIssue(this.site, record)
   }
 
   /** The comments on an issue. */
   async listComments(key: string, signal?: AbortSignal): Promise<JiraComment[]> {
-    const response = jiraRecord(
-      await this.send(
-        this.apiPath(`/issue/${encodeURIComponent(key)}/comment`),
-        undefined,
-        signal
-      )
-    )
-    const rows = Array.isArray(response.comments) ? response.comments : []
-    return rows.map(row => mapComment(jiraRecord(row)))
+    const comments: JiraComment[] = []
+    const seen = new Set<string>()
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const query = new URLSearchParams({ startAt: String(comments.length), maxResults: String(PAGE_SIZE) })
+      const response = jiraRecord(await this.send(this.apiPath(`/issue/${encodeURIComponent(key)}/comment?${query}`), undefined, signal))
+      const rows = Array.isArray(response.comments) ? response.comments : []
+      for (const row of rows) {
+        const comment = mapComment(jiraRecord(row))
+        if (!comment.id || seen.has(comment.id)) throw new JiraApiError('Jira returned an invalid or repeated comment page', null)
+        seen.add(comment.id)
+        comments.push(comment)
+      }
+      if (rows.length === 0 || (typeof response.total === 'number' && comments.length >= response.total)
+        || (typeof response.total !== 'number' && rows.length < PAGE_SIZE)) return comments
+    }
+    throw new JiraApiError('Jira comment search exceeded the page limit', null)
   }
 
   /** The transitions available from the issue's current status. */
@@ -248,10 +258,8 @@ export class JiraClient {
    * set it.
    */
   async listPriorities(signal?: AbortSignal): Promise<Array<{ id: string; name: string }>> {
-    const response = jiraRecord(
-      await this.send(this.apiPath('/priority'), undefined, signal)
-    )
-    const rows = Array.isArray(response.values) ? response.values : []
+    const response = await this.send<unknown>(this.apiPath('/priority'), undefined, signal)
+    const rows = Array.isArray(response) ? response : []
     return rows.map(row => {
       const record = jiraRecord(row)
       return { id: jiraString(record.id), name: jiraString(record.name, 'Priority') }
@@ -295,7 +303,7 @@ export class JiraClient {
    */
   private commentBody(body: string): unknown {
     if (this.site.authType === 'server') return body
-    return { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: body }] }] }
+    return plainTextAdf(body)
   }
 
   /**
@@ -310,7 +318,7 @@ export class JiraClient {
     signal?: AbortSignal
   ): Promise<{ id: string; key: string; url: string }> {
     const fields: Record<string, unknown> = {
-      project: { id: input.projectId },
+      project: /^\d+$/.test(input.projectId) ? { id: input.projectId } : { key: input.projectId },
       issuetype: { id: input.issueTypeId },
       summary: input.title
     }
@@ -326,6 +334,7 @@ export class JiraClient {
       signal
     )
     const key = jiraString(created.key)
+    if (!key) throw new JiraApiError('Jira created an issue but returned no key; inspect Jira before retrying', null)
     return { id: jiraString(created.id), key, url: jiraIssueUrl(this.site.siteUrl, key) }
   }
 
@@ -354,6 +363,7 @@ export class JiraClient {
     body.set(tail, head.length + file.bytes.length)
     const response = await this.transport(this.site.siteUrl + this.apiPath(`/issue/${encodeURIComponent(key)}/attachments`), {
       method: 'POST',
+      body,
       headers: {
         Authorization: jiraAuthorization(this.site),
         Accept: 'application/json',
@@ -362,7 +372,7 @@ export class JiraClient {
         'X-Atlassian-Token': 'no-check',
         'Content-Type': `multipart/form-data; boundary=${boundary}`
       },
-      ...(signal === undefined ? {} : { signal })
+      signal: signal ?? AbortSignal.timeout(15_000)
     })
     if (!response.ok) {
       await response.body?.cancel()
@@ -371,9 +381,7 @@ export class JiraClient {
     const result = (await response.json()) as Array<{ content?: unknown }>
     const first = result[0]
     if (first === undefined) return undefined
-    const content = jiraRecord(first.content)
-    const links = jiraRecord(content._links)
-    return jiraString(links.webui) || undefined
+    return jiraString(first.content) || undefined
   }
 
   /**
@@ -383,8 +391,15 @@ export class JiraClient {
    */
   private descriptionBody(text: string): unknown {
     if (this.site.authType === 'server') return text
-    return { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+    return plainTextAdf(text)
   }
+}
+
+/** Use valid ADF paragraphs while preserving every plain-text line. */
+function plainTextAdf(text: string): unknown {
+  return { version: 1, type: 'doc', content: text.split(/\r?\n/).map(line => line
+    ? { type: 'paragraph', content: [{ type: 'text', text: line }] }
+    : { type: 'paragraph' }) }
 }
 
 /** Map a Jira project record. */
@@ -427,7 +442,7 @@ function mapUser(value: unknown): JiraUser | undefined {
   }
 }
 
-/** Map a Jira issue record without its description. */
+/** Map a Jira issue record, including its description when present. */
 function mapIssue(site: JiraSite, record: Record<string, unknown>): JiraIssue {
   const fields = jiraRecord(record.fields)
   const key = jiraString(record.key)
@@ -435,6 +450,7 @@ function mapIssue(site: JiraSite, record: Record<string, unknown>): JiraIssue {
   const priority = jiraRecord(fields.priority)
   const assignee = mapUser(fields.assignee)
   const reporter = mapUser(fields.reporter)
+  const description = adfToMarkdown(fields.description)
   return {
     id: jiraString(record.id, key),
     key,
@@ -443,6 +459,7 @@ function mapIssue(site: JiraSite, record: Record<string, unknown>): JiraIssue {
     project,
     issueType: mapIssueType(jiraRecord(fields.issuetype)),
     status: mapStatus(jiraRecord(fields.status)),
+    ...(description === undefined ? {} : { description }),
     labels: Array.isArray(fields.labels)
       ? fields.labels.filter((label): label is string => typeof label === 'string')
       : [],

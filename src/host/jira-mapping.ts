@@ -49,7 +49,7 @@ export function jiraDescription(task: BoardTask): string {
   const parts: string[] = []
   if (task.description.trim().length > 0) parts.push(task.description.trim())
   if (task.prompt.trim().length > 0) {
-    parts.push(`h4. 执行 Prompt\n\n${task.prompt.trim()}`)
+    parts.push(`执行 Prompt\n\n${task.prompt.trim()}`)
   }
   if (task.checklist !== undefined && task.checklist.length > 0) {
     const lines = task.checklist.map(item => {
@@ -57,55 +57,11 @@ export function jiraDescription(task: BoardTask): string {
       const note = item.note !== undefined && item.note.length > 0 ? ` — ${item.note}` : ''
       return `* ${mark} ${item.text}${note}`
     })
-    parts.push(`h4. 验收清单\n\n${lines.join('\n')}`)
+    parts.push(`验收清单\n\n${lines.join('\n')}`)
   }
   if (parts.length === 0) return ''
-  // The board writes Markdown; Jira's storage format is XHTML. The board's
-  // own dialect is Markdown, so the body is built in storage format
-  // directly rather than through a Markdown parser.
+  // Preserve the board text. The client wraps it in ADF for Jira Cloud.
   return parts.join('\n\n')
-}
-
-/**
- * The board's Markdown body as storage-format XHTML.
- *
- * The board stores Markdown, and Jira wants XHTML, so the body is
- * converted paragraph by paragraph: a heading becomes a heading, a list
- * becomes a list, and everything else becomes a paragraph. Inline Markdown
- * that Jira cannot render (bold, code fences) is kept as plain text rather
- * than lost.
- */
-export function boardMarkdownToStorage(markdown: string): string {
-  const blocks = markdown.split(/\n{2,}/)
-  const rendered: string[] = []
-  for (const block of blocks) {
-    const trimmed = block.trim()
-    if (!trimmed) continue
-    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed)
-    if (heading !== null) {
-      const level = heading[1]!.length
-      rendered.push(`<h${level}>${escapeXml(heading[2] ?? '')}</h${level}>`)
-      continue
-    }
-    const list = /^[-*]\s+(.*)$/.exec(trimmed)
-    if (list !== null) {
-      const items = trimmed
-        .split('\n')
-        .map(line => /^\s*[-*]\s+(.*)$/.exec(line))
-        .filter((match): match is RegExpExecArray => match !== null)
-        .map(match => `<li>${escapeXml(match[1] ?? '')}</li>`)
-        .join('')
-      rendered.push(`<ul>${items}</ul>`)
-      continue
-    }
-    rendered.push(`<p>${escapeXml(trimmed)}</p>`)
-  }
-  return rendered.join('')
-}
-
-/** Escape the XML entities the storage format reserves. */
-function escapeXml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 /**
@@ -149,9 +105,8 @@ export function imageFileName(ref: string): string | undefined {
 /**
  * Create the Jira issue of a board card.
  *
- * The images are uploaded as attachments and the body links them, because
- * Jira renders a reference to an attachment as an image and a bare local
- * path as broken text.
+ * Local images are uploaded as attachments. The description names each
+ * attachment without embedding a local path that Jira cannot access.
  */
 export async function createJiraIssueForTask(
   client: JiraClient,
@@ -163,10 +118,14 @@ export async function createJiraIssueForTask(
     priorityName?: string
     /** The board's images, by local file name. */
     images: Map<string, BoardImage>
+    onCreated?: (issue: { id: string; key: string; url: string }) => Promise<void>
   }
 ): Promise<{ id: string; key: string; url: string; attachmentUrls: string[] }> {
   const task = input.task
-  const storage = boardMarkdownToStorage(jiraDescription(task))
+  const storage = jiraDescription(task).replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, _alt: string, ref: string) => {
+    const name = imageFileName(ref)
+    return name && input.images.has(name) ? `[附件: ${name}]` : match
+  })
   const fields: Record<string, unknown> = {}
   if (input.priorityName !== undefined) {
     // Jira identifies a priority by an opaque id, so the name has to be
@@ -184,17 +143,19 @@ export async function createJiraIssueForTask(
     description: storage,
     ...(Object.keys(fields).length === 0 ? {} : { fields })
   })
+  try { await input.onCreated?.(created) }
+  catch { throw new Error(`Jira issue ${created.key} was created, but the card link could not be saved. Inspect Jira before retrying.`) }
 
-  // The body may reference board-local images; those references are
-  // replaced by the attachment URLs once the uploads are done.
-  const refs = extractImageRefs(jiraDescription(task))
+  const refs = task.images ?? extractImageRefs(jiraDescription(task))
   const attachmentUrls: string[] = []
+  const uploaded = new Set<string>()
   for (const ref of refs) {
     const name = imageFileName(ref)
-    if (name === undefined) continue
+    if (name === undefined || uploaded.has(name)) continue
     const image = input.images.get(name)
     if (image === undefined) continue
     const url = await client.uploadAttachment(created.key, image)
+    uploaded.add(name)
     if (url !== undefined) attachmentUrls.push(url)
   }
   return { ...created, attachmentUrls }

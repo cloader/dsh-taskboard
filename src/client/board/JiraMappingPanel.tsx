@@ -71,12 +71,15 @@ export function JiraMappingPanel({ workspaces, initial, disabled }: JiraMappingP
   const reverseSync = (): void => {
     setBusy(true)
     setMessage('')
-    void fetch('/dsh-taskboard/jira/reverse-sync', { method: 'POST' })
+    void fetch('/dsh-taskboard/jira/reverse-sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
       .then(async response => {
-        const result = await response.json() as { ok: boolean; value?: { moved?: unknown[] }; error?: { message: string } }
+        const result = await response.json() as { ok: boolean; value?: { moved?: unknown[]; failures?: Array<{ key: string; error: string }> }; error?: { message: string } }
         if (!response.ok || !result.ok) throw new Error(result.error?.message ?? 'Jira reverse sync failed')
         const moved = result.value?.moved?.length ?? 0
-        setMessage(t('jira.mapping.reverseDone', { count: moved }))
+        const failures = result.value?.failures ?? []
+        setMessage(failures.length
+          ? t('jira.mapping.reverseFailed', { count: moved, failed: failures.length, error: `${failures[0]!.key}: ${failures[0]!.error}` })
+          : t('jira.mapping.reverseDone', { count: moved }))
       })
       .catch(error => setMessage(error instanceof Error ? error.message : String(error)))
       .finally(() => setBusy(false))

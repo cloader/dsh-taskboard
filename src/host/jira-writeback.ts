@@ -11,7 +11,7 @@
  * @module xmsme-taskboard/host/jira-writeback
  */
 import type { JiraClient } from './jira-client.ts'
-import { createJiraIssueForTask, type BoardImage, type BoardTask } from './jira-mapping.ts'
+import { createJiraIssueForTask, imageFileName, type BoardImage, type BoardTask } from './jira-mapping.ts'
 
 /** The Jira project a board workspace creates issues in. */
 export type JiraProjectTarget = {
@@ -81,12 +81,12 @@ export async function createIssueForCard(
       projectId: target.projectId,
       issueTypeId: target.issueTypeId,
       ...(target.priorityName === undefined ? {} : { priorityName: target.priorityName }),
-      images: await collectImages(deps, task)
+      images: await collectImages(deps, task),
+      onCreated: async created => deps.attach(task.id, created.key, created.url)
     })
-    await deps.attach(task.id, created.key, created.url)
     return { ok: true, key: created.key, url: created.url }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = `${error instanceof Error ? error.message : String(error)} Check Jira before retrying issue creation.`
     await deps.fail(task.id, message)
     return { ok: false, error: message }
   }
@@ -96,7 +96,7 @@ export async function createIssueForCard(
 async function collectImages(deps: JiraWritebackDeps, task: BoardTask): Promise<Map<string, BoardImage>> {
   const images = new Map<string, BoardImage>()
   for (const ref of task.images ?? []) {
-    const name = ref.split('/').pop()
+    const name = imageFileName(ref)
     if (name === undefined || name.length === 0) continue
     const image = await deps.image(name)
     if (image !== undefined) images.set(name, image)
