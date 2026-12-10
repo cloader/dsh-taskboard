@@ -10,7 +10,7 @@
  * write-back uses, so a deployment configures one table and both
  * directions agree.
  *
- * @module xmsme-taskboard/host/jira-reverse
+ * @module dsh-taskboard/host/jira-reverse
  */
 import type { TaskStatus } from '../shared/protocol.ts'
 import type { JiraColumnTransitions } from './jira-complete.ts'

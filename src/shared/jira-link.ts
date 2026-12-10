@@ -6,7 +6,7 @@
  * the external-sync provenance, where Jira owns the issue and the board
  * mirrors it.
  *
- * @module xmsme-taskboard/shared/jira-link
+ * @module dsh-taskboard/shared/jira-link
  */
 
 /** The Jira issue a card owns. */

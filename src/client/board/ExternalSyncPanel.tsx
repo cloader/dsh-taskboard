@@ -41,7 +41,6 @@ export function ExternalSyncPanel() {
   const [mappings, setMappings] = useState<Array<{ projectId: string; workspaceId: string }>>([{ projectId: '', workspaceId: '' }])
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([])
   const [busy, setBusy] = useState(false)
-  const [jiraIdentityBusy, setJiraIdentityBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [action, setAction] = useState('')
   const [savedDraft, setSavedDraft] = useState<string>()
@@ -62,7 +61,7 @@ export function ExternalSyncPanel() {
   }, [status, savedDraft, currentDraft])
   const selectProvider = (p: ProviderDescriptor) => {
     setProviderId(p.id); setBaseUrl(p.defaultBaseUrl); setAuthMode(p.authModes[0]!.id)
-    setReuseLogin(true); setMappingMode('project'); setIncludeUnmapped(false)
+    setReuseLogin(true); setMappingMode('project'); setIncludeUnmapped(false); setAccount('')
     setCredentials({}); setSettings(Object.fromEntries((p.settingsFields ?? []).map(f => [f.key, f.defaultValue])))
     setItemTypes([p.capabilities.itemTypes[0]!]); setProjects([]); setProjectsLoaded(false); setMappings(p.id === 'zentao' ? [] : [{ projectId: '', workspaceId: '' }])
   }
@@ -84,26 +83,6 @@ export function ExternalSyncPanel() {
     }).catch(e => { if (active) setMessage(String(e.message)) })
     return () => { active = false }
   }, [])
-  useEffect(() => {
-    if (providerId !== 'jira') return
-    let active = true
-    let requestId = 0
-    const loadIdentity = () => {
-      const current = ++requestId
-      setJiraIdentityBusy(true)
-      void fetch('/dsh-taskboard/jira/identity', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(15_000)
-      }).then(async response => {
-        const result = await response.json() as { ok: boolean; value?: { siteUrl: string; account: string }; error?: { message: string } }
-        if (!response.ok || !result.ok || !result.value) throw new Error(result.error?.message ?? 'Jira is not connected')
-        if (active && current === requestId) { setBaseUrl(result.value.siteUrl); setAccount(result.value.account); setMessage('') }
-      }).catch(error => { if (active && current === requestId) setMessage(error instanceof Error ? error.message : String(error)) })
-        .finally(() => { if (active && current === requestId) setJiraIdentityBusy(false) })
-    }
-    loadIdentity()
-    window.addEventListener('dsh-taskboard:jira-connection-changed', loadIdentity)
-    return () => { active = false; window.removeEventListener('dsh-taskboard:jira-connection-changed', loadIdentity) }
-  }, [providerId])
   useEffect(() => {
     let active = true
     const timer = setInterval(() => {
@@ -127,8 +106,12 @@ export function ExternalSyncPanel() {
       const next = await externalRequest<Status>('')
       if (path === '/config') {
         const savedCredentials = next.credentialValues ?? {}
+        const savedBaseUrl = next.config?.baseUrl ?? baseUrl
+        const savedAccount = next.config?.account ?? account
         setCredentials(savedCredentials)
-        setSavedDraft(fingerprint({ ...draft(), credentials: savedCredentials }))
+        setBaseUrl(savedBaseUrl)
+        setAccount(savedAccount)
+        setSavedDraft(fingerprint({ ...draft(), baseUrl: savedBaseUrl, account: savedAccount, credentials: savedCredentials }))
       }
       setStatus(next); setMessage(path === '/projects' ? t(providerId === 'zentao' ? (includeUnmapped ? 'ext.unmappedMappingsFound' : 'ext.mappingsFound') : 'ext.projectsFound', { count: (result as ExternalProject[]).length }) : t('ext.success'))
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }
@@ -136,15 +119,14 @@ export function ExternalSyncPanel() {
   }
   return <section className="dsh-atb-diag-sec dsh-atb-external">
     <h4>{t('ext.heading')}</h4><p>{t('ext.hint')}</p>
-    <fieldset disabled={busy || jiraIdentityBusy || status?.running} style={{ border: 0, padding: 0 }}>
+    <fieldset disabled={busy || status?.running} style={{ border: 0, padding: 0 }}>
       <label>{t('ext.provider')}<select value={providerId} onChange={e => { const p = status?.providers.find(p => p.id === e.target.value); if (p) selectProvider(p) }}>
         {(status?.providers ?? []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select></label>
-      {providerId === 'jira' && <p>{t('ext.jiraUseConnection')}</p>}
-      <label>{t('ext.url')}<input value={baseUrl} readOnly={providerId === 'jira'} onChange={e => setBaseUrl(e.target.value)} /></label>
+      <label>{t('ext.url')}<input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} /></label>
       {providerId !== 'zentao' && <>
-        <label>{t('ext.account')}<input value={account} readOnly={providerId === 'jira'} onChange={e => setAccount(e.target.value)} /></label>
-        {!descriptor?.capabilities.accountDiscovery && <p>{t('ext.manualAccount')}</p>}
+        <label>{t('ext.account')}<input value={account} onChange={e => setAccount(e.target.value)} /></label>
+        <p>{t(descriptor?.capabilities.accountDiscovery ? 'ext.accountAuto' : 'ext.manualAccount')}</p>
       </>}
       <label>{t('ext.authMode')}<select value={authMode} onChange={e => { setAuthMode(e.target.value); setCredentials({}) }}>
         {descriptor?.authModes.map(m => <option key={m.id} value={m.id}>{t(m.label)}</option>)}

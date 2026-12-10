@@ -8,7 +8,7 @@
  * Jira's fields, so a change to the board's model does not silently change
  * what lands in Jira.
  *
- * @module xmsme-taskboard/host/jira-mapping
+ * @module dsh-taskboard/host/jira-mapping
  */
 import { JiraClient } from './jira-client.ts'
 

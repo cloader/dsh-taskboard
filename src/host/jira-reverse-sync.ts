@@ -7,7 +7,7 @@
  * entered from here — the board's acceptance gate belongs to a human, and
  * a Jira status must not bypass it.
  *
- * @module xmsme-taskboard/host/jira-reverse-sync
+ * @module dsh-taskboard/host/jira-reverse-sync
  */
 import type { TaskRecord, TaskStatus } from '../shared/protocol.ts'
 import { canTransition, syncClaim } from '../shared/protocol.ts'

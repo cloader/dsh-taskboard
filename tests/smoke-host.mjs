@@ -65,17 +65,17 @@ plugin.apply(makeCtx({
   systemPrompt: { section: spec => { sectionCalls.push(spec); return () => {} } },
 }))
 
-// The cache-critical contract: all schemas exist before workspaceRegistry (or
-// any nested runtime service) becomes available.
-if (registeredTools.length !== 10) throw new Error(`expected 10 eager tools, got ${registeredTools.length}`)
+// The cache-critical contract: all taskboard + Jira schemas exist before
+// workspaceRegistry (or any nested runtime service) becomes available.
+if (registeredTools.length !== 15) throw new Error(`expected 15 eager tools, got ${registeredTools.length}`)
 while (pendingInjects.length > 0) pendingInjects.shift()()
 
 console.log('sections registered:', sectionCalls.map(s => `${s.name}@${s.order} (${s.text.length} chars)`))
 console.log('tools registered:', registeredTools.join(', '))
 console.log('routes registered:', registeredRoutes.join(' | '))
 console.log('event subscriptions:', eventSubscriptions.join(', '))
-if (sectionCalls.length !== 1) throw new Error('expected exactly one section')
-for (const expected of ['taskboard_checklist', 'taskboard_execution_report']) {
+if (sectionCalls.length !== 2) throw new Error(`expected two sections (taskboard + jira), got ${sectionCalls.length}`)
+for (const expected of ['taskboard_checklist', 'taskboard_execution_report', 'jira_read']) {
   if (!registeredTools.includes(expected)) throw new Error(`expected tool ${expected}`)
 }
 if (!registeredRoutes.some(r => r.includes('/dsh-taskboard'))) throw new Error('expected taskboard routes')

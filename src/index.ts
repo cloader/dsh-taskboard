@@ -464,7 +464,7 @@ export function apply(ctx: Context): void {
       const externalSync = new ExternalSyncService({
         file: dshHomePath('dsh-taskboard-external.json'), store,
         workspaceExists: id => workspaces.get(id) !== undefined,
-        registry: createBuiltinProviders(async () => jiraConnection.client()),
+        registry: createBuiltinProviders(),
       })
       void storeReady.then(() => externalSync.start()).catch(error => {
         console.warn(`[dsh-taskboard] external sync startup skipped; storage unavailable (${storage.directory()}):`, error)

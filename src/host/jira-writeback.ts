@@ -8,7 +8,7 @@
  * happens outside the lock, and only the resulting key is written back
  * inside it.
  *
- * @module xmsme-taskboard/host/jira-writeback
+ * @module dsh-taskboard/host/jira-writeback
  */
 import type { JiraClient } from './jira-client.ts'
 import { createJiraIssueForTask, imageFileName, type BoardImage, type BoardTask } from './jira-mapping.ts'
