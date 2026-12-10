@@ -40,7 +40,7 @@ export const en: TaskboardDict = {
   'jira.acceptanceConfirm': 'I checked Jira; unlock',
   'jira.acceptanceMarkDone': 'Jira handled; complete card',
   'jira.acceptanceConfirmDone': 'Confirm Jira was handled and complete card',
-  'ext.jiraToolsEnabled': 'Enable Jira tools',
+  'ext.jiraToolsEnabled': 'Enable Jira Agent tools (query and manage Jira)',
   'ext.jiraToolsHint': 'Changes take effect immediately for subsequent agent steps and do not affect task sync.',
   'ext.heading': 'External task sync',
   'ext.hint': 'Select a provider, authentication and item types. Import one-way into Backlog or Todo without automatic execution. Connection tests use the current form; task sync uses saved settings.',
