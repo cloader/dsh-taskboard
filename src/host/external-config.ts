@@ -3,7 +3,7 @@ import { newTaskId } from '../shared/protocol.ts'
 import type { ExternalProviderRegistry } from './external-provider.ts'
 
 /** Platform-neutral validation; each registered provider validates its own scope/options. */
-export function normalizeConnection(raw: unknown, registry: ExternalProviderRegistry, previous?: ExternalConfig, allowEmptyMappings = false, allowLegacyMappings = false): ExternalConfig {
+export function normalizeConnection(raw: unknown, registry: ExternalProviderRegistry, previous?: ExternalConfig, allowEmptyMappings = false, allowLegacyMappings = false, allowStoredJiraSecret = false): ExternalConfig {
   if (!raw || typeof raw !== 'object') throw new Error('invalid external connection')
   const e = raw as Record<string, unknown>
   const provider = typeof e.provider === 'string' ? e.provider : previous?.provider ?? 'zentao'
@@ -24,9 +24,17 @@ export function normalizeConnection(raw: unknown, registry: ExternalProviderRegi
   // A provider that can discover its own account (Jira) may leave it blank:
   // the sync service fills the identity from the credential before saving.
   if (!account && !descriptor.capabilities.accountDiscovery) throw new Error('sync account is required')
-  const sameSource = previous?.provider === provider && previous.baseUrl === url && previous.account === account
-  const sameIdentity = sameSource && previous.authMode === authMode
   const incoming = e.credentials && typeof e.credentials === 'object' && !Array.isArray(e.credentials) ? e.credentials as Record<string, unknown> : {}
+  const sameServer = previous?.provider === provider && previous.baseUrl === url
+  const sameSource = sameServer && previous.account === account
+  // Jira resolves the assignee after connecting; the optional assignee text
+  // is not the identity of the saved login credential.
+  const sameLogin = provider !== 'jira' || mode.fields.filter(field => field.secret === false).every(field => {
+    const value = incoming[field.key]
+    return value === undefined || value === previous?.credentials[field.key]
+  })
+  const sameIdentity = sameServer && previous.authMode === authMode && sameLogin
+    && (provider === 'jira' || sameSource)
   const credentials: Record<string, string> = {}
   for (const field of mode.fields) {
     const value = incoming[field.key]
@@ -35,7 +43,8 @@ export function normalizeConnection(raw: unknown, registry: ExternalProviderRegi
     // the previous credential of the same identity.
     const provided = typeof value === 'string' && (value.length > 0 || field.optional === true)
     const credential = provided ? value as string : sameIdentity ? previous!.credentials[field.key] ?? '' : ''
-    if (!credential && field.optional !== true) throw new Error('enter credentials for this server/account/authentication mode')
+    const storedSecret = provider === 'jira' && field.secret !== false && allowStoredJiraSecret
+    if (!credential && field.optional !== true && !storedSecret) throw new Error('enter credentials for this server/account/authentication mode')
     credentials[field.key] = credential
   }
   if (provider === 'zentao' && mappingMode !== 'project' && mappingMode !== 'execution'

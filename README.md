@@ -267,6 +267,13 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 
 ## 升级日志
 
+### 0.10.5
+
+- **Jira 集成**：支持连接 Jira Cloud 或 Server/Data Center、导入分配给当前账号的 issue、为看板卡片创建工单，以及在人工验收时写回；Agent 可通过 `jira_*` 工具查询、评论和转换状态。凭据复用 DSH 凭据仓库（[#116](https://github.com/cloader/dsh-taskboard/pull/116)，感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献）。
+- **同步与验收保护**：修复正文、分页和附件上传，避免同一 Jira 工单重复建卡；验收写回结果未确认时提示先检查 Jira，状态拉取不会绕过人工验收（[#117](https://github.com/cloader/dsh-taskboard/pull/117)，感谢 [@cloader](https://github.com/cloader) 的贡献）。
+
+- **Jira 外部同步**：可直接在外部任务同步中配置 Jira 站点和认证（[#118](https://github.com/cloader/dsh-taskboard/pull/118)，感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献）。导入、工具和验收共用连接；重新保存同步账号不会重复导入已有任务。
+
 ### 0.10.4
 
 - **外部台账热更新**：其他进程通过 `TaskStore` 写入的任务会同步到运行中的看板、Agent 工具和调度器，无需重启 DSH；读取异常时保留最近一次有效快照，并在锁竞争或临时读取失败后重试（[#114](https://github.com/cloader/dsh-taskboard/pull/114)，感谢 [@monkey-sking](https://github.com/monkey-sking) 的贡献）。

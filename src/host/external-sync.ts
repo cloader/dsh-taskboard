@@ -6,7 +6,8 @@ import { defaultIsolationOf, defaultPermissionOf, newTaskId, normalizeTitle, typ
 import type { TaskStore } from './store.ts'
 import type { ExternalConfig, ExternalSyncStatus, SyncResult } from '../shared/external.ts'
 import type { ExternalTaskProvider, ExternalProviderRegistry } from './external-provider.ts'
-import { createBuiltinProviders } from './external-providers.ts'
+import { createBuiltinProviders, jiraConnectionMatches } from './external-providers.ts'
+import type { JiraConnectionService } from './jira-connection.ts'
 import { normalizeConnection } from './external-config.ts'
 export type { ExternalConfig, SyncResult } from '../shared/external.ts'
 export type { ExternalTaskProvider } from './external-provider.ts'
@@ -32,6 +33,7 @@ export class ExternalSyncService {
   constructor(private readonly options: {
     file: string; store: TaskStore; workspaceExists: (id: string) => boolean
     provider?: (config: ExternalConfig) => ExternalTaskProvider | Promise<ExternalTaskProvider>; now?: () => number; registry?: ExternalProviderRegistry
+    jira?: JiraConnectionService
   }) {
     this.registry = options.registry ?? createBuiltinProviders()
     this.ready = this.load()
@@ -68,10 +70,11 @@ export class ExternalSyncService {
       let removeJiraCredentials = false
       if (raw.config) {
         if (typeof raw.config.id !== 'string' || !raw.config.id) throw new Error('invalid connection identity')
-        this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true), id: raw.config.id }
-        // Early Jira builds duplicated the credential in this file. The
-        // connection service owns it; remove that duplicate on upgrade.
-        removeJiraCredentials = raw.config.provider === 'jira' && Object.keys(raw.config.credentials ?? {}).length > 0
+        this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true, true), id: raw.config.id }
+        if (this.state.config.provider === 'jira') {
+          removeJiraCredentials = Boolean(this.state.config.credentials.token || this.state.config.credentials.password)
+          this.state.config = this.withoutJiraSecret(this.state.config)
+        }
       }
       await this.options.store.load()
       // Move existing non-secret metadata once; token-only authentication is still rejected above.
@@ -92,6 +95,20 @@ export class ExternalSyncService {
     }
     await this.options.store.load()
   }
+  private async normalizeDraft(raw: unknown, allowEmptyMappings = false): Promise<ExternalConfig> {
+    const config = normalizeConnection(raw, this.registry, this.state.config, allowEmptyMappings, false, true)
+    if (config.provider === 'jira') {
+      const secret = config.authMode === 'password' ? config.credentials.password : config.credentials.token
+      if (!secret && (!this.options.jira || !jiraConnectionMatches(config, await this.options.jira.status()))) {
+        throw new Error('enter credentials for this server/account/authentication mode')
+      }
+    }
+    return config
+  }
+  private withoutJiraSecret(config: ExternalConfig): ExternalConfig {
+    const { token: _token, password: _password, ...credentials } = config.credentials
+    return { ...config, credentials }
+  }
   private async persist(): Promise<void> {
     await mkdir(dirname(this.options.file), { recursive: true })
     const temp = `${this.options.file}.tmp`
@@ -107,6 +124,11 @@ export class ExternalSyncService {
     await this.ready
     const config = this.state.config ? (({ credentials: _credentials, ...rest }) => rest)(this.state.config) : undefined
     const credentialPresent = Object.fromEntries(Object.entries(this.state.config?.credentials ?? {}).map(([key, value]) => [key, Boolean(value)]))
+    if (this.state.config?.provider === 'jira' && this.options.jira) {
+      const status = await this.options.jira.status()
+      const field = this.state.config.authMode === 'password' ? 'password' : 'token'
+      credentialPresent[field] = jiraConnectionMatches(this.state.config, status)
+    }
     const mode = config && this.registry.get(config.provider).descriptor.authModes.find(m => m.id === config.authMode)
     const credentialValues = Object.fromEntries((mode?.fields ?? []).filter(f => f.secret === false).map(f => [f.key, this.state.config!.credentials[f.key] ?? '']))
     const record = config ? this.options.store.snapshot().externalSync?.[config.id] : undefined
@@ -119,9 +141,27 @@ export class ExternalSyncService {
     if (this.running) throw new Error('sync is running')
     await this.serial(async () => {
       if (this.running) throw new Error('sync is running')
-      let config = normalizeConnection(raw, this.registry, this.state.config)
+      const previous = this.state.config
+      let config = await this.normalizeDraft(raw)
       if (!config.account || this.registry.get(config.provider).descriptor.capabilities.accountDiscovery) config = await this.resolveAccount(config)
+      // Compare the resolved identity, not a blank or hand-typed form value.
+      if (previous && previous.provider === config.provider && previous.baseUrl === config.baseUrl && previous.account === config.account) {
+        config.id = previous.id
+      }
       if (config.mappings.some(m => m.workspaceId ? !this.options.workspaceExists(m.workspaceId) : !config.includeUnmapped)) throw new Error('unknown workspace')
+      if (config.provider === 'jira') {
+        const jira = this.options.jira
+        if (!jira) throw new Error('Jira credential storage is unavailable')
+        const authMode = config.authMode === 'password' ? 'password' : 'token'
+        const account = authMode === 'password' ? config.credentials.username ?? '' : config.credentials.email ?? ''
+        const secret = authMode === 'password' ? config.credentials.password : config.credentials.token
+        if (secret) {
+          await jira.connect({ siteUrl: config.baseUrl, email: account, authMode,
+            ...(authMode === 'password' ? { password: secret } : { token: secret }) })
+        }
+        if (!jiraConnectionMatches(config, await jira.status())) throw new Error('Jira connection changed. Enter the credentials for this site and account.')
+        config = this.withoutJiraSecret(config)
+      }
       const old = this.state
       this.state = { config }
       try { await this.persist() } catch (e) { this.state = old; throw e }
@@ -177,7 +217,7 @@ export class ExternalSyncService {
   cancel(): void { this.controller?.abort() }
   async test(raw?: unknown): Promise<void> {
     await this.ready
-    const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true) : this.state.config
+    const config = raw ? await this.normalizeDraft(raw, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
     await (await this.provider(config)).test(AbortSignal.timeout(30_000))
   }
@@ -186,7 +226,7 @@ export class ExternalSyncService {
   }
   async discoverProjects(raw?: unknown) {
     await this.ready
-    const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true) : this.state.config
+    const config = raw ? await this.normalizeDraft(raw, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
     const descriptor = this.registry.get(config.provider).descriptor
     const provider = await this.provider(config)

@@ -31,7 +31,7 @@ import { SchedulerService } from './host/scheduler.ts'
 import { dshHomePath } from './host/sdk.ts'
 import { TaskStore } from './host/store.ts'
 import { ExternalSyncService } from './host/external-sync.ts'
-import { createBuiltinProviders } from './host/external-providers.ts'
+import { createBuiltinProviders, jiraClientForExternal } from './host/external-providers.ts'
 import { JiraConnectionService } from './host/jira-connection.ts'
 import type { JiraCredentialStore } from './host/jira-credentials.ts'
 import { JiraClient } from './host/jira-client.ts'
@@ -464,7 +464,8 @@ export function apply(ctx: Context): void {
       const externalSync = new ExternalSyncService({
         file: dshHomePath('dsh-taskboard-external.json'), store,
         workspaceExists: id => workspaces.get(id) !== undefined,
-        registry: createBuiltinProviders(),
+        registry: createBuiltinProviders(config => jiraClientForExternal(config, jiraConnection)),
+        jira: jiraConnection,
       })
       void storeReady.then(() => externalSync.start()).catch(error => {
         console.warn(`[dsh-taskboard] external sync startup skipped; storage unavailable (${storage.directory()}):`, error)

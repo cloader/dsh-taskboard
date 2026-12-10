@@ -39,13 +39,26 @@ it('allows first-time Server PAT and password login and resets the mode for Clou
   expect(host.querySelector('input[autocomplete=new-password]')).not.toBeNull()
 })
 
-it('uses the connected Jira identity in external sync without a second secret field', async () => {
+it('refreshes connection management after the external form saves Jira credentials', async () => {
+  let connected = false
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, value: connected
+    ? { connected: true, tokenPresent: true, siteUrl: 'https://team.atlassian.net', email: 'alice@example.com', authMode: 'token' }
+    : { connected: false, tokenPresent: false } }))))
+  const host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+  await act(async () => { root!.render(createElement(JiraConnectionPanel)) })
+  expect(host.querySelectorAll<HTMLButtonElement>('button')[1]!.disabled).toBe(true)
+  connected = true
+  await act(async () => { window.dispatchEvent(new Event('dsh-taskboard:jira-connection-changed')) })
+  await waitFor(() => host.querySelectorAll<HTMLButtonElement>('button')[1]?.disabled === false)
+  expect(host.querySelector<HTMLInputElement>('input[placeholder="https://team.atlassian.net"]')?.value).toBe('https://team.atlassian.net')
+})
+
+it('lets a user enter Jira credentials directly in external sync before discovering projects', async () => {
   const calls: Array<{ path: string; body: Record<string, unknown> }> = []
   vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
     const path = String(input)
     if (init?.method === 'POST') calls.push({ path, body: JSON.parse(String(init.body)) })
-    const value = path.endsWith('/jira/identity') ? { siteUrl: 'https://team.atlassian.net', account: 'acc-1', name: 'Alice' }
-      : path.endsWith('/workspaces') ? [{ id: 'ws', title: 'Workspace' }]
+    const value = path.endsWith('/workspaces') ? [{ id: 'ws', title: 'Workspace' }]
       : path.endsWith('/projects') ? []
       : path.endsWith('/external') ? { providers: createBuiltinProviders().list(), credentialPresent: {}, running: false } : {}
     return new Response(JSON.stringify({ ok: true, value }))
@@ -55,14 +68,13 @@ it('uses the connected Jira identity in external sync without a second secret fi
   await waitFor(() => host.querySelector<HTMLSelectElement>('select')?.value === 'zentao')
   const provider = host.querySelector<HTMLSelectElement>('select')!
   await act(async () => { provider.value = 'jira'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
-  await waitFor(() => [...host.querySelectorAll<HTMLInputElement>('input')].some(input => input.value === 'acc-1'))
   const fields = [...host.querySelectorAll<HTMLInputElement>('input')]
-  expect(fields.find(input => input.value === 'https://team.atlassian.net')?.readOnly).toBe(true)
-  expect(fields.find(input => input.value === 'acc-1')?.readOnly).toBe(true)
-  expect(host.querySelectorAll('input[type=password]')).toHaveLength(0)
-  expect(calls.some(call => call.path.endsWith('/jira/identity'))).toBe(true)
+  expect(fields[0]!.readOnly).toBe(false)
+  await inputValue(fields[0]!, 'https://team.atlassian.net')
+  await inputValue(fields[2]!, 'alice@example.com')
+  await inputValue(host.querySelector<HTMLInputElement>('input[type=password]')!, 'test-token')
   const discover = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => /同步项目|Sync project|Discover projects/i.test(button.textContent ?? ''))!
   await act(async () => { discover.click() })
   const sent = calls.find(call => call.path.endsWith('/projects'))?.body
-  expect(sent).toMatchObject({ provider: 'jira', baseUrl: 'https://team.atlassian.net', account: 'acc-1', credentials: {} })
+  expect(sent).toMatchObject({ provider: 'jira', baseUrl: 'https://team.atlassian.net', account: '', credentials: { email: 'alice@example.com', token: 'test-token' } })
 })

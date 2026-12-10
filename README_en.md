@@ -259,6 +259,13 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ## Changelog
 
+### 0.10.5
+
+- **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues for board cards, and report human acceptance to Jira. Agents can read, comment and transition issues through `jira_*` tools. Credentials use the DSH credential store ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
+- **Sync and acceptance protection**: fix issue descriptions, pagination and attachment uploads and avoid duplicate cards for the same Jira issue. Unconfirmed acceptance requires a Jira check; status pulls never bypass human acceptance ([#117](https://github.com/cloader/dsh-taskboard/pull/117)). Thanks to [@cloader](https://github.com/cloader) for the contribution.
+
+- **Jira external sync**: configure the Jira site and authentication directly in external sync ([#118](https://github.com/cloader/dsh-taskboard/pull/118)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution. Import, tools and acceptance share the connection, and resaving the sync account does not duplicate existing tasks.
+
 ### 0.10.4
 
 - **External ledger hot reload**: changes written by another process through `TaskStore` are picked up by the live board, agent tools and scheduler without restarting DSH. The last valid snapshot remains available during read errors, with retries after lock contention or temporary read failures ([#114](https://github.com/cloader/dsh-taskboard/pull/114)). Thanks to [@monkey-sking](https://github.com/monkey-sking) for the contribution.

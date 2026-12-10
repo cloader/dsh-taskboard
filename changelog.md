@@ -1,12 +1,18 @@
 # 更新日志 / Changelog
 
-### 未发布 / Unreleased
+### 0.10.5 — 2026-12-10
 
 - **Jira 集成**：连接 Jira Cloud 或 Server/Data Center，将分配给当前账号的 issue 导入看板，按项目映射为新卡片创建 issue 和上传附件，并在人工验收时写回；Agent 可通过 `jira_*` 工具查询、评论和转换状态。凭据复用 DSH 凭据仓库；验收结果未确认时保留卡片并提示先核对 Jira（[#116](https://github.com/cloader/dsh-taskboard/pull/116)）。感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献。
+- **Jira 同步与验收保护**：修复工单正文、分页和附件上传；已有看板工单再次同步时复用原卡片。验收写回期间保护卡片并发修改，结果未确认时可核对 Jira 后恢复；Jira 状态拉取不会绕过人工验收（[#117](https://github.com/cloader/dsh-taskboard/pull/117)）。感谢 [@cloader](https://github.com/cloader) 的贡献。
+
+- **Jira 外部同步**：可在外部任务同步中直接配置 Jira 站点和认证（[#118](https://github.com/cloader/dsh-taskboard/pull/118)）。感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献。导入、工具和验收共用连接；重新保存账号不会重复导入已有任务。
 
 **English**
 
 - **Jira integration**: connect Jira Cloud or Server/Data Center, import issues assigned to the current account, create issues and upload attachments for mapped workspaces, and report human acceptance to Jira. Agents can use `jira_*` tools to read, comment and transition issues. Credentials use the DSH credential store; unconfirmed acceptance is retained for manual reconciliation ([#116](https://github.com/cloader/dsh-taskboard/pull/116)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution.
+- **Jira sync and acceptance protection**: fix issue descriptions, pagination and attachment uploads, and reuse the existing card when a board-created issue is synced back. Protect the card against concurrent edits during acceptance; unconfirmed results can be reconciled after checking Jira, and status pulls never bypass human acceptance ([#117](https://github.com/cloader/dsh-taskboard/pull/117)). Thanks to [@cloader](https://github.com/cloader) for the contribution.
+
+- **Jira external sync**: configure the Jira site and authentication directly in external sync ([#118](https://github.com/cloader/dsh-taskboard/pull/118)). Thanks to [@zhjdotxmsme](https://github.com/zhjdotxmsme) for the contribution. Import, tools and acceptance share the connection, and resaving the account does not duplicate existing tasks.
 
 ### 0.10.4 — 2026-12-08
 
