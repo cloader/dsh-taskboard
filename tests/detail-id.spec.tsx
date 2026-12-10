@@ -89,3 +89,21 @@ describe('task id in the detail header', () => {
     expect(chip.textContent).toBe(failed)
   })
 })
+
+describe('Jira acceptance recovery', () => {
+  it('shows the issue and asks for confirmation before accepting a manually reconciled result', async () => {
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ ok: true, value: {} })))
+    const host = await mount(task({ status: 'in_review', jira: { key: 'ENG-1', url: 'https://team.atlassian.net/browse/ENG-1', createdAt: 1 },
+      jiraAcceptance: { id: 'pending', startedAt: 1, error: 'The Jira response was lost' } }))
+    expect(host.textContent).toContain('The Jira response was lost')
+    expect(host.querySelector<HTMLAnchorElement>('a[href="https://team.atlassian.net/browse/ENG-1"]')?.textContent).toBe('ENG-1')
+    const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === 'Jira handled; complete card')!
+    button.click()
+    await waitFor(() => [...host.querySelectorAll<HTMLButtonElement>('button')].some(item => item.textContent === 'Confirm Jira was handled and complete card'))
+    expect(request).not.toHaveBeenCalled()
+    ;[...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === 'Confirm Jira was handled and complete card')!.click()
+    await waitFor(() => request.mock.calls.length === 1)
+    expect(String(request.mock.calls[0]?.[0])).toContain('/jira-acceptance-confirm')
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toMatchObject({ ifVersion: 3, confirmCheckedJira: true })
+  })
+})

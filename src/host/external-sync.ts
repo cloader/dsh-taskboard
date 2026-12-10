@@ -65,9 +65,13 @@ export class ExternalSyncService {
   private async load(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.options.file, 'utf8')) as SyncState & Partial<ExternalSyncRecord>
+      let removeJiraCredentials = false
       if (raw.config) {
         if (typeof raw.config.id !== 'string' || !raw.config.id) throw new Error('invalid connection identity')
         this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true), id: raw.config.id }
+        // Early Jira builds duplicated the credential in this file. The
+        // connection service owns it; remove that duplicate on upgrade.
+        removeJiraCredentials = raw.config.provider === 'jira' && Object.keys(raw.config.credentials ?? {}).length > 0
       }
       await this.options.store.load()
       // Move existing non-secret metadata once; token-only authentication is still rejected above.
@@ -80,6 +84,8 @@ export class ExternalSyncService {
           return []
         })
       }
+      // Preserve any legacy sync metadata before rewriting the config file.
+      if (removeJiraCredentials) await this.persist()
       this.lastAttempt = this.state.config ? this.options.store.snapshot().externalSync?.[this.state.config.id]?.lastAttemptAt ?? 0 : 0
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.volatileError = 'External sync configuration could not be loaded; reconfigure the connection.'
@@ -258,6 +264,24 @@ export class ExternalSyncService {
             if (seen.has(key)) continue
             seen.add(key)
             const task = byKey.get(key)
+            // A board-created Jira issue may later be assigned to the same
+            // account and appear in imports. Reuse its card, preserving local
+            // fields and surfacing differences instead of creating a duplicate.
+            if (!task && !links[key] && !ignored.has(key) && config.provider === 'jira') {
+              const linked = ledger.tasks.find(candidate => !candidate.external && candidate.jira?.key === item.id && candidate.jira.url === item.url)
+              if (linked) {
+                links[key] = linked.id
+                if (linked.trashedAt !== undefined) { ignored.add(key); result.ignored++; continue }
+                if (linked.status === 'archived') { result.unchanged++; continue }
+                const conflicts = (['title', 'description', 'urgency'] as const).filter(field => linked[field] !== item[field])
+                linked.external = { connectionId: config.id, provider: config.provider, providerName: this.registry.get(config.provider).descriptor.name,
+                  item, syncedAt: result.at, conflicts: ['done', 'canceled'].includes(linked.status) ? [] : conflicts }
+                linked.version++; linked.updatedAt = result.at
+                changed.push(linked); byKey.set(key, linked); result.updated++
+                if (linked.external.conflicts.length) result.conflicts++
+                continue
+              }
+            }
             if (task) links[key] = task.id
             if (!task && links[key]) ignored.add(key)
             if (task?.trashedAt !== undefined) { ignored.add(key); result.ignored++; continue }

@@ -63,7 +63,8 @@ export class JiraConnectionService {
   async status(): Promise<JiraConnectionStatus> {
     const connection = await readConnection(this.options.file)
     const secret = await this.resolveSecret(connection)
-    const source: JiraConnectionStatus['tokenSource'] = await this.storedToken() !== undefined
+    const stored = await this.storedToken()
+    const source: JiraConnectionStatus['tokenSource'] = secret.value !== undefined && stored !== undefined
       ? 'record'
       : secret.value !== undefined
         ? 'environment'
@@ -172,6 +173,8 @@ export class JiraConnectionService {
    */
   private async resolveSecret(connection: JiraConnection | undefined): Promise<{ value?: string; account: string }> {
     if (connection === undefined) return { account: '' }
+    const stored = await this.storedToken()
+    if (stored && (stored.siteUrl !== connection.siteUrl || stored.authMode !== connection.authMode)) return { account: connection.email }
     if (connection.authMode === 'password') {
       const password = await resolvePassword(this.options.credentials)
       const username = connection.email || (await resolveUsername(this.options.credentials)) || ''

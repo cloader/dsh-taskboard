@@ -9,7 +9,7 @@
  * @module dsh-taskboard/host/jira-provider
  */
 import type { ExternalItem, ExternalProject } from '../shared/external.ts'
-import type { ExternalTaskProvider } from './external-provider.ts'
+import type { ExternalReadContext, ExternalTaskProvider } from './external-provider.ts'
 import { JiraApiError, JiraClient } from './jira-client.ts'
 import { jiraOpenIssuesJql, type JiraIssue } from '../shared/jira.ts'
 
@@ -17,7 +17,7 @@ import { jiraOpenIssuesJql, type JiraIssue } from '../shared/jira.ts'
 const ITEM_TYPE = 'issue'
 
 /** How many issues one read returns. */
-const READ_LIMIT = 100
+const READ_LIMIT = 10000
 
 /**
  * Jira priority names mapped to the board's urgency classes.
@@ -58,9 +58,9 @@ export function jiraUrgency(priorityName: string | undefined): 'urgent' | 'norma
 /**
  * A Jira issue as a board work item.
  *
- * The assignee is the issue's own assignee display name, which is what the
- * sync engine compares against the connection's account. The JQL restricts
- * the read to the connected account, so that name is the account's own.
+ * Display the assignee's name, while including its stable account ID for
+ * matching. The display name also preserves compatibility with older sync
+ * configurations that stored it instead of the ID.
  */
 export function jiraIssueToItem(issue: JiraIssue, projectId: string): ExternalItem {
   const assignedTo = issue.assignee?.displayName ?? issue.assignee?.accountId ?? ''
@@ -74,7 +74,7 @@ export function jiraIssueToItem(issue: JiraIssue, projectId: string): ExternalIt
     status: issue.status.name,
     priority: issue.priority?.name ?? '',
     assignedTo,
-    ...(assignedTo === '' ? {} : { assignees: [assignedTo] }),
+    ...(!issue.assignee ? {} : { assignees: [...new Set([issue.assignee.accountId, assignedTo].filter(Boolean))] }),
     closed: issue.status.categoryKey === 'done',
     url: issue.url
   }
@@ -103,12 +103,24 @@ export class JiraProvider implements ExternalTaskProvider {
   /** The account behind the stored credentials. */
   async getAccount(signal: AbortSignal): Promise<{ account: string; name?: string }> {
     const viewer = await this.client.myself(signal)
-    return { account: viewer.displayName, name: viewer.displayName }
+    return { account: viewer.accountId, name: viewer.displayName }
   }
 
   /** The issues of one project. */
-  async getItems(projectId: string, signal: AbortSignal): Promise<ExternalItem[]> {
+  async getItems(projectId: string, signal: AbortSignal, context?: ExternalReadContext): Promise<ExternalItem[]> {
     const issues = await this.readIssues(projectId, signal)
+    // The discovery query finds open issues assigned to the current user.
+    // Refresh already-linked issues separately so closure or reassignment is
+    // not hidden merely because they no longer match that query.
+    const seen = new Set(issues.map(issue => issue.key))
+    for (const previous of context?.existing.values() ?? []) {
+      if (previous.item.type !== ITEM_TYPE || seen.has(previous.item.id)) continue
+      const issue = await this.client.getIssue(previous.item.id, signal)
+      if (issue && (!issue.project.key || issue.project.key === projectId)) {
+        issues.push(issue)
+        seen.add(issue.key)
+      }
+    }
     return issues.map(issue => jiraIssueToItem(issue, projectId))
   }
   /** One issue by key. */
@@ -135,10 +147,14 @@ export class JiraProvider implements ExternalTaskProvider {
    */
   private async readIssues(projectKey: string, signal: AbortSignal): Promise<JiraIssue[]> {
     try {
-      return await this.client.searchIssues(jiraOpenIssuesJql(projectKey), READ_LIMIT, signal)
+      const issues = await this.client.searchIssues(jiraOpenIssuesJql(projectKey), READ_LIMIT, signal)
+      if (issues.length >= READ_LIMIT) throw new Error('Jira issue search reached the sync limit')
+      return issues
     } catch (error) {
       if (!(error instanceof JiraApiError) || error.status !== 400) throw error
-      return this.client.searchIssues(jiraOpenIssuesJql(projectKey, 'resolution'), READ_LIMIT, signal)
+      const issues = await this.client.searchIssues(jiraOpenIssuesJql(projectKey, 'resolution'), READ_LIMIT, signal)
+      if (issues.length >= READ_LIMIT) throw new Error('Jira issue search reached the sync limit')
+      return issues
     }
   }
 }

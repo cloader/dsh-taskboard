@@ -12,6 +12,7 @@ import { completeJiraIssue, completionComment, type CardReport, type JiraTransit
 import { createIssueForCard, type JiraTargets, type JiraWritebackDeps } from './jira-writeback.ts'
 import type { JiraClient } from './jira-client.ts'
 import type { TaskRecord } from '../shared/protocol.ts'
+import { jiraIssueBelongsToSite, taskJiraIssue } from '../shared/jira-link.ts'
 
 /** What the orchestration needs from the board. */
 export interface JiraOrchestrationDeps extends JiraWritebackDeps {
@@ -21,8 +22,6 @@ export interface JiraOrchestrationDeps extends JiraWritebackDeps {
   now: () => number
   /** Read a card. */
   read: (taskId: string) => TaskRecord | undefined
-  /** Record a write-back failure on the card. */
-  markFailure: (taskId: string, error: string) => Promise<void>
   /** The PR/MR URL of the card's latest execution, when it has one. */
   prUrl?: (task: TaskRecord) => string | undefined
 }
@@ -78,7 +77,7 @@ export async function onCardCreated(deps: JiraOrchestrationDeps, taskId: string)
   const task = deps.read(taskId)
   if (task === undefined) return
   // A card that came FROM Jira already has its issue; it must not get a second.
-  if (task.jira !== undefined) return
+  if (task.jira?.key || task.external?.provider === 'jira') return
   await createIssueForCard(deps, boardTaskOf(task))
 }
 
@@ -91,13 +90,13 @@ export async function onCardCreated(deps: JiraOrchestrationDeps, taskId: string)
  * open, and a card may not claim otherwise. The failure reason is
  * returned so the caller can keep the card in review.
  */
-export async function onCardAccepted(deps: JiraOrchestrationDeps, taskId: string): Promise<string | undefined> {
-  const task = deps.read(taskId)
+export async function onCardAccepted(deps: JiraOrchestrationDeps, taskId: string, signal?: AbortSignal, acceptedTask?: TaskRecord): Promise<string | undefined> {
+  const task = acceptedTask ?? deps.read(taskId)
   if (task === undefined) return undefined
-  const key = task.jira?.key
+  const issue = taskJiraIssue(task)
   // A card without a Jira issue has nothing to report to; it is a board
   // card that was never linked, not a failure.
-  if (key === undefined) return undefined
+  if (issue === undefined) return undefined
   const report = latestReportOf(task)
   const prUrl = deps.prUrl?.(task)
   const comment = completionComment({
@@ -106,19 +105,15 @@ export async function onCardAccepted(deps: JiraOrchestrationDeps, taskId: string
     ...(prUrl === undefined ? {} : { prUrl })
   })
   const client = await deps.client()
-  if (client === undefined) {
-    const error = 'Jira is not connected'
-    await deps.markFailure(taskId, error)
-    return error
-  }
+  signal?.throwIfAborted()
+  if (client === undefined) return 'Jira is not connected'
+  if (!jiraIssueBelongsToSite(client.siteUrl, issue)) return 'The linked issue belongs to a different Jira site.'
   const outcome = await completeJiraIssue(
-    { client: deps.client, transitions: deps.transitions },
-    { key, workspaceId: task.workspaceId, comment, column: 'done' }
+    { client: async () => client, transitions: deps.transitions },
+    { key: issue.key, workspaceId: task.workspaceId, comment, column: 'done', signal }
   )
   if (outcome.ok) return undefined
-  const error = outcome.error ?? 'Jira did not confirm the change'
-  await deps.markFailure(taskId, error)
-  return error
+  return outcome.error ?? 'Jira did not confirm the change'
 }
 
 /** The card's latest execution report. */

@@ -3,9 +3,8 @@
  *
  * The board is the place where work is planned and accepted, so a Jira
  * status does not override a card that a person already moved. It only
- * applies where the board is silent: a card that is still waiting in the
- * queue follows its issue into the matching column, and a card whose issue
- * was closed follows it into the done column.
+ * applies where the board is silent: a card being worked on may follow its
+ * issue into review. A human must always accept the card.
  *
  * The mapping is by transition name, the same names the board's own
  * write-back uses, so a deployment configures one table and both
@@ -47,15 +46,13 @@ export function jiraColumnFor(
  * The board status a card may move to.
  *
  * Only the positions the board's state machine allows are offered: a card
- * may not jump backwards, and a card that is being worked on keeps its
- * column. The done column is entered only from review, which is the same
- * gate a person's acceptance uses — so a Jira status closes a card exactly
- * the way a board acceptance does, and neither bypasses the other.
+ * may not jump backwards. Jira never completes a card; acceptance remains
+ * a human action in the board.
  */
 export function boardStatusFor(column: JiraColumn, current: TaskStatus): TaskStatus | undefined {
   if (column === 'done') {
-    // The board accepts a completion only from review.
-    return current === 'in_review' ? 'done' : undefined
+    // Jira status changes never grant human acceptance.
+    return undefined
   }
   // A card that is being worked on may go to review; a card that still
   // waits in the queue may not, because the board's own path to review

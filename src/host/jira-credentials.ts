@@ -23,13 +23,15 @@
  * imports on purpose, and the seam's grammar below is part of its published
  * contract, so it is reproduced here instead of imported.
  *
- * @module dsh-taskboard/host/jira-credentials
+ * @module xmsme-taskboard/host/jira-credentials
  */
 import { readFile, rename, writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 /** The credential record this plugin owns: `<scope>/<id>`. */
 export const JIRA_RECORD_KEY = 'dsh-taskboard/jira'
+/** Credential slot used by the initial Jira integration. */
+const LEGACY_JIRA_RECORD_KEY = 'xmsme-taskboard/jira'
 
 /** The token reference a user may set in the environment instead. */
 export const JIRA_TOKEN_REF = 'JIRA_API_TOKEN'
@@ -137,7 +139,7 @@ export async function writeConnection(file: string, connection: JiraConnection):
 export async function readStoredToken(
   store: JiraCredentialStore
 ): Promise<{ token: string; email: string; siteUrl: string; authMode: 'token' | 'password' } | undefined> {
-  const record = await store.readRecord(JIRA_RECORD_KEY)
+  const record = await store.readRecord(JIRA_RECORD_KEY) ?? await store.readRecord(LEGACY_JIRA_RECORD_KEY)
   if (record === undefined || record.kind !== 'grant') return undefined
   const payload = record.payload
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
@@ -171,6 +173,7 @@ export async function writeStoredToken(
       authMode: value.authMode ?? 'token'
     } satisfies JiraCredentialPayload
   }))
+  // The legacy scope can also belong to an installed fork. Leave it intact.
 }
 
 /** Remove the stored token. */

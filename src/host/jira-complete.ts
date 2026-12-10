@@ -85,34 +85,6 @@ export function completionComment(input: { title?: string; report?: CardReport; 
 }
 
 /**
- * Apply the transition a column maps to.
- *
- * The transition is matched by name against the ones the issue offers
- * right now: a transition id is site-specific, while a name is what a
- * person recognizes in the mapping table.
- */
-export async function applyTransitionByName(
-  client: JiraClient,
-  key: string,
-  name: string
-): Promise<{ applied: string } | { error: string }> {
-  const transitions: JiraTransition[] = await client.listTransitions(key)
-  const wanted = name.trim().toLowerCase()
-  const match = transitions.find(
-    transition => transition.name.trim().toLowerCase() === wanted || transition.to.name.trim().toLowerCase() === wanted
-  )
-  if (match === undefined) {
-    return {
-      error: `Jira does not offer the transition "${name}" on ${key}; available: ${
-        transitions.map(transition => `${transition.name} → ${transition.to.name}`).join(', ') || 'none'
-      }`
-    }
-  }
-  await client.transition(key, match.id)
-  return { applied: match.name }
-}
-
-/**
  * Report an accepted card back to Jira.
  *
  * The comment goes first and the transition second: a comment that fails
@@ -122,32 +94,43 @@ export async function applyTransitionByName(
  */
 export async function completeJiraIssue(
   deps: JiraCompleteDeps,
-  input: { key: string; workspaceId: string; comment: string; column: 'inReview' | 'done' }
+  input: { key: string; workspaceId: string; comment: string; column: 'inReview' | 'done'; signal?: AbortSignal }
 ): Promise<JiraCompleteOutcome> {
   const client = await deps.client()
+  input.signal?.throwIfAborted()
   if (client === undefined) {
     return { ok: false, error: 'Jira is not connected' }
   }
   const mapping = deps.transitions()[input.workspaceId]
   const transitionName = mapping?.[input.column]
-  if (transitionName === undefined || transitionName.length === 0) {
-    // No mapping means the board's column says nothing about Jira's
-    // workflow; the comment still records the work.
-    try {
-      await client.addComment(input.key, input.comment)
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
-    }
-    return { ok: true }
-  }
+  let transition: JiraTransition | undefined
   try {
-    await client.addComment(input.key, input.comment)
+    if (transitionName?.trim()) {
+      const issue = await client.getIssue(input.key, input.signal)
+      if (!issue) return { ok: false, error: `Jira issue ${input.key} was not found` }
+      const alreadyDone = (input.column === 'done' && issue.status.categoryKey === 'done')
+        || issue.status.name.trim().toLowerCase() === transitionName.trim().toLowerCase()
+      if (!alreadyDone) {
+        const transitions = await client.listTransitions(input.key, input.signal)
+        const wanted = transitionName.trim().toLowerCase()
+        const matches = transitions.filter(item => item.name.trim().toLowerCase() === wanted || item.to.name.trim().toLowerCase() === wanted)
+        if (matches.length === 0) {
+          return { ok: false, error: `Jira does not offer the transition "${transitionName}" on ${input.key}; available: ${transitions.map(item => `${item.name} → ${item.to.name}`).join(', ') || 'none'}` }
+        }
+        if (matches.length > 1) return { ok: false, error: `Jira offers multiple transitions matching "${transitionName}" on ${input.key}; choose a unique mapping.` }
+        transition = matches[0]
+      }
+    }
+    await client.addComment(input.key, input.comment, input.signal)
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
-  const applied = await applyTransitionByName(client, input.key, transitionName)
-  if ('error' in applied) {
-    return { ok: false, error: applied.error }
+  if (transition) {
+    try { await client.transition(input.key, transition.id, undefined, input.signal) }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: `Comment posted; Jira transition was not confirmed: ${reason}` }
+    }
   }
-  return { ok: true, transition: applied.applied }
+  return { ok: true, ...(transition ? { transition: transition.name } : {}) }
 }

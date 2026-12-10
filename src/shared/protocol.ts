@@ -10,7 +10,7 @@
  */
 
 import { normalizeExternalSource, normalizeExternalSyncRecords } from './external.ts'
-import { jiraLinkOf } from './jira-link.ts'
+import { jiraAcceptanceOf, jiraLinkOf } from './jira-link.ts'
 import { applyHumanWaitingPatch } from './human-wait.ts'
 
 // ---------------------------------------------------------------------------
@@ -968,6 +968,8 @@ export type TaskRecord = {
    * write-back path may update it.
    */
   jira?: import('./jira-link.ts').JiraLink
+  /** A human acceptance waiting for Jira confirmation or manual recovery. */
+  jiraAcceptance?: import('./jira-link.ts').JiraAcceptance
   id: string
   title: string
   description: string
@@ -1827,6 +1829,7 @@ export function validateImportedTask(raw: unknown, now: number): { ok: true; tas
       title: normalizeTitle(strOr(e, 'title', '')),
       ...(normalizeExternalSource(e.external) !== undefined ? { external: normalizeExternalSource(e.external) } : {}),
       ...(jiraLinkOf(e.jira) !== undefined ? { jira: jiraLinkOf(e.jira) } : {}),
+      ...(jiraAcceptanceOf(e.jiraAcceptance) !== undefined ? { jiraAcceptance: jiraAcceptanceOf(e.jiraAcceptance) } : {}),
       description: strOr(e, 'description', '').trim(),
       prompt: normalizePrompt(strOr(e, 'prompt', '')),
       workspaceId: strOr(e, 'workspaceId', ''),
@@ -1945,6 +1948,7 @@ export type TaskSummary = {
   checklist?: { done: number; total: number }
   /** The Jira issue this card owns, when it has one. */
   jira?: import('./jira-link.ts').JiraLink
+  jiraAcceptance?: import('./jira-link.ts').JiraAcceptance
   trashed: boolean
 }
 
@@ -1974,6 +1978,7 @@ export function summarize(task: TaskRecord): TaskSummary {
     lastExecutionOutcome: last?.outcome,
     ...(checklist !== undefined ? { checklist } : {}),
     ...(task.jira !== undefined ? { jira: task.jira } : {}),
+    ...(task.jiraAcceptance !== undefined ? { jiraAcceptance: task.jiraAcceptance } : {}),
     trashed: task.trashedAt !== undefined,
   }
 }

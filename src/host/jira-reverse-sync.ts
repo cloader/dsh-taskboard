@@ -14,6 +14,7 @@ import { canTransition, syncClaim } from '../shared/protocol.ts'
 import type { JiraClient } from './jira-client.ts'
 import { boardStatusFor, jiraColumnFor, type JiraColumn } from './jira-reverse.ts'
 import type { JiraTransitionMap } from './jira-complete.ts'
+import { jiraIssueBelongsToSite, taskJiraIssue } from '../shared/jira-link.ts'
 
 /** What the reverse sync needs from the board. */
 export interface JiraReverseSyncDeps {
@@ -24,7 +25,7 @@ export interface JiraReverseSyncDeps {
   /** The cards that carry a Jira issue. */
   candidates: () => TaskRecord[]
   /** Move a card to a column. */
-  move: (taskId: string, to: TaskStatus) => Promise<void>
+  move: (taskId: string, to: TaskStatus, expectedVersion: number) => Promise<void>
   /** The current time. */
   now: () => number
 }
@@ -46,11 +47,16 @@ export type JiraReverseOutcome = {
 export async function syncJiraStatuses(deps: JiraReverseSyncDeps): Promise<JiraReverseOutcome> {
   const outcome: JiraReverseOutcome = { moved: [], failures: [] }
   const client = await deps.client()
-  if (client === undefined) return outcome
+  if (client === undefined) throw new Error('Jira is not connected')
   const transitions = deps.transitions()
   for (const task of deps.candidates()) {
-    const key = task.jira?.key
-    if (key === undefined || key === '') continue
+    const linked = taskJiraIssue(task)
+    if (linked === undefined) continue
+    const key = linked.key
+    if (!jiraIssueBelongsToSite(client.siteUrl, linked)) {
+      outcome.failures.push({ taskId: task.id, key, error: 'The linked issue belongs to a different Jira site.' })
+      continue
+    }
     const mapping = transitions[task.workspaceId]
     if (mapping === undefined) continue
     let column: JiraColumn | undefined
@@ -67,7 +73,7 @@ export async function syncJiraStatuses(deps: JiraReverseSyncDeps): Promise<JiraR
     if (to === undefined) continue
     if (!canTransition(task.status, to)) continue
     try {
-      await deps.move(task.id, to)
+      await deps.move(task.id, to, task.version)
       outcome.moved.push({ taskId: task.id, key, from: task.status, to })
     } catch (error) {
       outcome.failures.push({ taskId: task.id, key, error: error instanceof Error ? error.message : String(error) })

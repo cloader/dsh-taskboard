@@ -22,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import { PROTOCOL_SECTION_NAME, PROTOCOL_SECTION_ORDER, TASKBOARD_PROTOCOL } from './host/protocol-text.ts'
 import { ExecutionService, type EventsFace } from './host/execution.ts'
 import { dispatchIntervalMsOf, DEFAULT_MAX_CONCURRENT, maxConcurrentOf, queueMaxAgeMinutesOf, scheduleMissedAfterMinutesOf } from './shared/protocol.ts'
+import type { TaskRecord } from './shared/protocol.ts'
 import { scheduledSessionResumer, type ScheduledSessionDeps } from './host/scheduled-session.ts'
 import { createGitFace } from './host/git.ts'
 import { createRepoScanner } from './host/repos.ts'
@@ -137,7 +138,11 @@ export function apply(ctx: Context): void {
     credentials: {
       resolve: async ref => credentialStore()?.resolve(ref),
       readRecord: async key => credentialStore()?.readRecord(key),
-      modifyRecord: async (key, mutate) => credentialStore()?.modifyRecord(key, mutate),
+      modifyRecord: async (key, mutate) => {
+        const credentials = credentialStore()
+        if (!credentials) throw new Error('DSH credential storage is unavailable')
+        return credentials.modifyRecord(key, mutate)
+      },
       deleteRecord: async key => credentialStore()?.deleteRecord(key)
     }
   })
@@ -163,7 +168,8 @@ export function apply(ctx: Context): void {
     attach: async (taskId, key, url) => {
       await store.mutate('task-updated', ledger => {
         const task = ledger.tasks.find(candidate => candidate.id === taskId)
-        if (task === undefined) return []
+        if (task === undefined || task.trashedAt !== undefined) throw new Error('The card was removed before its Jira link could be saved')
+        if (task.jira?.key && task.jira.key !== key) throw new Error('The card already has a different Jira issue')
         task.jira = { key, url, createdAt: now() }
         task.version += 1
         task.updatedAt = now()
@@ -185,17 +191,6 @@ export function apply(ctx: Context): void {
         return [task]
       })
     },
-    markFailure: async (taskId, error) => {
-      await store.mutate('task-updated', ledger => {
-        const task = ledger.tasks.find(candidate => candidate.id === taskId)
-        if (task?.jira === undefined) return []
-        task.jira.error = error
-        task.jira.errorAt = now()
-        task.version += 1
-        task.updatedAt = now()
-        return [task]
-      })
-    },
     prUrl: task => {
       // The latest execution report's first artifact is the PR/MR link when
       // the agent filed one; the report has no dedicated URL field.
@@ -212,9 +207,9 @@ export function apply(ctx: Context): void {
       console.warn('[dsh-taskboard] jira issue creation failed:', error)
     })
   }
-  const onTaskAccepted = async (taskId: string): Promise<string | undefined> => {
+  const onTaskAccepted = async (task: TaskRecord, signal: AbortSignal): Promise<string | undefined> => {
     try {
-      return await onCardAccepted(jiraDeps, taskId)
+      return await onCardAccepted(jiraDeps, task.id, signal, task)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.warn('[dsh-taskboard] jira completion report failed:', message)
@@ -227,11 +222,11 @@ export function apply(ctx: Context): void {
   const jiraReverseSync = async (): Promise<JiraReverseOutcome> => syncJiraStatuses({
     client: jiraClient,
     transitions: jiraTransitions,
-    candidates: () => store.snapshot().tasks.filter(task => task.jira?.key !== undefined && task.jira.key !== ''),
-    move: async (taskId, to) => {
+    candidates: () => store.snapshot().tasks.filter(task => Boolean(task.jira?.key) || task.external?.provider === 'jira'),
+    move: async (taskId, to, expectedVersion) => {
       await store.mutate('task-moved', ledger => {
         const task = ledger.tasks.find(candidate => candidate.id === taskId)
-        if (task === undefined) return []
+        if (task === undefined || task.trashedAt !== undefined || task.version !== expectedVersion) throw new Error('Task changed during Jira sync')
         ledger.tasks[ledger.tasks.indexOf(task)] = jiraReverseMove(task, to, now())
         return []
       })
