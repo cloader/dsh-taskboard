@@ -42,7 +42,7 @@ export const zh = {
   'jira.acceptanceConfirm': '我已检查 Jira，解除锁定',
   'jira.acceptanceMarkDone': 'Jira 已处理，完成卡片',
   'jira.acceptanceConfirmDone': '确认 Jira 已处理并完成卡片',
-  'ext.jiraToolsEnabled': '启用 Jira 工具集',
+  'ext.jiraToolsEnabled': '启用Jira Agent 工具(查询和操作jira)',
   'ext.jiraToolsHint': '勾选后立即启用 jira_* 工具；关闭后不再向后续对话注入，不影响任务同步。',
   'ext.heading': '外部任务同步',
   'ext.hint': '选择来源、认证方式和工作项类型，按所选目标单向导入到待规划或待办，不自动执行。测试连接使用面板当前配置，任务同步使用已保存的配置。',

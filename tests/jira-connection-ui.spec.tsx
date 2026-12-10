@@ -94,19 +94,19 @@ it('defaults Jira tools off and immediately saves the checkbox independently of 
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   await act(async () => { root!.render(createElement(ExternalSyncPanel)) })
   await waitFor(() => host.querySelector<HTMLSelectElement>('select')?.value === 'zentao')
-  expect([...host.querySelectorAll('label')].some(label => /启用 Jira 工具集|Enable Jira tools/.test(label.textContent ?? ''))).toBe(false)
+  expect([...host.querySelectorAll('label')].some(label => /启用Jira Agent 工具\(查询和操作jira\)|Enable Jira Agent tools \(query and manage Jira\)/.test(label.textContent ?? ''))).toBe(false)
   const provider = host.querySelector<HTMLSelectElement>('select')!
   await act(async () => { provider.value = 'jira'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
-  const label = [...host.querySelectorAll('label')].find(item => /启用 Jira 工具集|Enable Jira tools/.test(item.textContent ?? ''))!
+  const label = [...host.querySelectorAll('label')].find(item => /启用Jira Agent 工具\(查询和操作jira\)|Enable Jira Agent tools \(query and manage Jira\)/.test(item.textContent ?? ''))!
   let checkbox = label.querySelector<HTMLInputElement>('input[type=checkbox]')!
   expect(checkbox.checked).toBe(false)
   await act(async () => { checkbox.click() })
   expect(calls.at(-1)).toMatchObject({ path: '/dsh-taskboard/external/jira-tools', body: { enabled: true } })
   expect(checkbox.checked).toBe(true)
   await act(async () => { provider.value = 'tapd'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
-  expect([...host.querySelectorAll('label')].some(item => /启用 Jira 工具集|Enable Jira tools/.test(item.textContent ?? ''))).toBe(false)
+  expect([...host.querySelectorAll('label')].some(item => /启用Jira Agent 工具\(查询和操作jira\)|Enable Jira Agent tools \(query and manage Jira\)/.test(item.textContent ?? ''))).toBe(false)
   await act(async () => { provider.value = 'jira'; provider.dispatchEvent(new Event('change', { bubbles: true })) })
-  checkbox = [...host.querySelectorAll('label')].find(item => /启用 Jira 工具集|Enable Jira tools/.test(item.textContent ?? ''))!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  checkbox = [...host.querySelectorAll('label')].find(item => /启用Jira Agent 工具\(查询和操作jira\)|Enable Jira Agent tools \(query and manage Jira\)/.test(item.textContent ?? ''))!.querySelector<HTMLInputElement>('input[type=checkbox]')!
   expect(checkbox.checked).toBe(true)
   fail = true
   await act(async () => { checkbox.click() })
