@@ -19,3 +19,4 @@ _vlog.mjs
 
 # local review/tooling scratch
 .aionrs/
+.idea/

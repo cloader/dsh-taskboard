@@ -57,6 +57,17 @@ async function setup(initial: BoardSettings = {}) {
 }
 
 describe('board model, effort and preset defaults', () => {
+  it('preserves the Jira tool switch when saving general settings', async () => {
+    const view = await setup({ jiraToolsEnabled: true })
+    view.root.render(React.createElement(SettingsModal, { controller: view.controller }))
+    await waitFor(() => view.field('默认模型').options.length === 3)
+    view.change(view.field('默认模型'), modelKey(boardModel))
+    await waitFor(() => !view.button('保存设置').disabled)
+    view.button('保存设置').click()
+    await waitFor(() => view.saved.length === 1)
+    expect(view.saved[0]?.jiraToolsEnabled).toBe(true)
+  })
+
   it('switches language immediately, preserves drafts, and restores the local preference', async () => {
     const view = await setup()
     initI18n({ getSnapshot: () => ({ active: 'zh', revision: 1 }), subscribe: () => () => {} })

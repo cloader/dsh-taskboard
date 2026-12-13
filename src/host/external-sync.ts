@@ -6,7 +6,8 @@ import { defaultIsolationOf, defaultPermissionOf, newTaskId, normalizeTitle, typ
 import type { TaskStore } from './store.ts'
 import type { ExternalConfig, ExternalSyncStatus, SyncResult } from '../shared/external.ts'
 import type { ExternalTaskProvider, ExternalProviderRegistry } from './external-provider.ts'
-import { createBuiltinProviders } from './external-providers.ts'
+import { createBuiltinProviders, jiraConnectionMatches } from './external-providers.ts'
+import type { JiraConnectionService } from './jira-connection.ts'
 import { normalizeConnection } from './external-config.ts'
 export type { ExternalConfig, SyncResult } from '../shared/external.ts'
 export type { ExternalTaskProvider } from './external-provider.ts'
@@ -31,7 +32,8 @@ export class ExternalSyncService {
   private readonly registry: ExternalProviderRegistry
   constructor(private readonly options: {
     file: string; store: TaskStore; workspaceExists: (id: string) => boolean
-    provider?: (config: ExternalConfig) => ExternalTaskProvider; now?: () => number; registry?: ExternalProviderRegistry
+    provider?: (config: ExternalConfig) => ExternalTaskProvider | Promise<ExternalTaskProvider>; now?: () => number; registry?: ExternalProviderRegistry
+    jira?: JiraConnectionService
   }) {
     this.registry = options.registry ?? createBuiltinProviders()
     this.ready = this.load()
@@ -42,12 +44,37 @@ export class ExternalSyncService {
     })
   }
   private now(): number { return this.options.now?.() ?? Date.now() }
+  /**
+   * Fill the sync account from the provider's own identity when the form left
+   * it blank (Jira knows the account behind the credential). The import filter
+   * compares against this value, so guessing it from the login field would
+   * import nothing.
+   */
+  private async resolveAccount(config: ExternalConfig, signal?: AbortSignal): Promise<ExternalConfig> {
+    const provider = await this.provider(config)
+    if (provider.getAccount === undefined) throw new Error('sync account is required')
+    let account: { account: string }
+    try {
+      account = await provider.getAccount(signal ?? AbortSignal.timeout(30_000))
+    } catch (error) {
+      throw new Error('could not resolve the sync account from these credentials', { cause: error })
+    }
+    if (!account.account) throw new Error('provider did not return an account')
+    const next = { ...config, account: account.account }
+    this.registry.get(next.provider).validate?.(next)
+    return next
+  }
   private async load(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.options.file, 'utf8')) as SyncState & Partial<ExternalSyncRecord>
+      let removeJiraCredentials = false
       if (raw.config) {
         if (typeof raw.config.id !== 'string' || !raw.config.id) throw new Error('invalid connection identity')
-        this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true), id: raw.config.id }
+        this.state.config = { ...normalizeConnection(raw.config, this.registry, undefined, false, true, true), id: raw.config.id }
+        if (this.state.config.provider === 'jira') {
+          removeJiraCredentials = Boolean(this.state.config.credentials.token || this.state.config.credentials.password)
+          this.state.config = this.withoutJiraSecret(this.state.config)
+        }
       }
       await this.options.store.load()
       // Move existing non-secret metadata once; token-only authentication is still rejected above.
@@ -60,11 +87,27 @@ export class ExternalSyncService {
           return []
         })
       }
+      // Preserve any legacy sync metadata before rewriting the config file.
+      if (removeJiraCredentials) await this.persist()
       this.lastAttempt = this.state.config ? this.options.store.snapshot().externalSync?.[this.state.config.id]?.lastAttemptAt ?? 0 : 0
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.volatileError = 'External sync configuration could not be loaded; reconfigure the connection.'
     }
     await this.options.store.load()
+  }
+  private async normalizeDraft(raw: unknown, allowEmptyMappings = false): Promise<ExternalConfig> {
+    const config = normalizeConnection(raw, this.registry, this.state.config, allowEmptyMappings, false, true)
+    if (config.provider === 'jira') {
+      const secret = config.authMode === 'password' ? config.credentials.password : config.credentials.token
+      if (!secret && (!this.options.jira || !jiraConnectionMatches(config, await this.options.jira.status()))) {
+        throw new Error('enter credentials for this server/account/authentication mode')
+      }
+    }
+    return config
+  }
+  private withoutJiraSecret(config: ExternalConfig): ExternalConfig {
+    const { token: _token, password: _password, ...credentials } = config.credentials
+    return { ...config, credentials }
   }
   private async persist(): Promise<void> {
     await mkdir(dirname(this.options.file), { recursive: true })
@@ -81,10 +124,17 @@ export class ExternalSyncService {
     await this.ready
     const config = this.state.config ? (({ credentials: _credentials, ...rest }) => rest)(this.state.config) : undefined
     const credentialPresent = Object.fromEntries(Object.entries(this.state.config?.credentials ?? {}).map(([key, value]) => [key, Boolean(value)]))
+    if (this.state.config?.provider === 'jira' && this.options.jira) {
+      const status = await this.options.jira.status()
+      const field = this.state.config.authMode === 'password' ? 'password' : 'token'
+      credentialPresent[field] = jiraConnectionMatches(this.state.config, status)
+    }
     const mode = config && this.registry.get(config.provider).descriptor.authModes.find(m => m.id === config.authMode)
     const credentialValues = Object.fromEntries((mode?.fields ?? []).filter(f => f.secret === false).map(f => [f.key, this.state.config!.credentials[f.key] ?? '']))
-    const record = config ? this.options.store.snapshot().externalSync?.[config.id] : undefined
+    const ledger = this.options.store.snapshot()
+    const record = config ? ledger.externalSync?.[config.id] : undefined
     return { config, credentialPresent, credentialValues, providers: this.registry.list(), running: this.running,
+      jiraToolsEnabled: ledger.settings?.jiraToolsEnabled === true,
       requiresMappingReview: config?.provider === 'zentao' && !config.mappingMode,
       lastResult: record?.lastResult, lastError: this.volatileError ?? record?.lastError, lastAttemptAt: record?.lastAttemptAt, ignoredCount: record?.ignored.length ?? 0 }
   }
@@ -93,8 +143,27 @@ export class ExternalSyncService {
     if (this.running) throw new Error('sync is running')
     await this.serial(async () => {
       if (this.running) throw new Error('sync is running')
-      const config = normalizeConnection(raw, this.registry, this.state.config)
+      const previous = this.state.config
+      let config = await this.normalizeDraft(raw)
+      if (!config.account || this.registry.get(config.provider).descriptor.capabilities.accountDiscovery) config = await this.resolveAccount(config)
+      // Compare the resolved identity, not a blank or hand-typed form value.
+      if (previous && previous.provider === config.provider && previous.baseUrl === config.baseUrl && previous.account === config.account) {
+        config.id = previous.id
+      }
       if (config.mappings.some(m => m.workspaceId ? !this.options.workspaceExists(m.workspaceId) : !config.includeUnmapped)) throw new Error('unknown workspace')
+      if (config.provider === 'jira') {
+        const jira = this.options.jira
+        if (!jira) throw new Error('Jira credential storage is unavailable')
+        const authMode = config.authMode === 'password' ? 'password' : 'token'
+        const account = authMode === 'password' ? config.credentials.username ?? '' : config.credentials.email ?? ''
+        const secret = authMode === 'password' ? config.credentials.password : config.credentials.token
+        if (secret) {
+          await jira.connect({ siteUrl: config.baseUrl, email: account, authMode,
+            ...(authMode === 'password' ? { password: secret } : { token: secret }) })
+        }
+        if (!jiraConnectionMatches(config, await jira.status())) throw new Error('Jira connection changed. Enter the credentials for this site and account.')
+        config = this.withoutJiraSecret(config)
+      }
       const old = this.state
       this.state = { config }
       try { await this.persist() } catch (e) { this.state = old; throw e }
@@ -150,17 +219,19 @@ export class ExternalSyncService {
   cancel(): void { this.controller?.abort() }
   async test(raw?: unknown): Promise<void> {
     await this.ready
-    const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true) : this.state.config
+    const config = raw ? await this.normalizeDraft(raw, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
-    await this.provider(config).test(AbortSignal.timeout(30_000))
+    await (await this.provider(config)).test(AbortSignal.timeout(30_000))
   }
-  private provider(config: ExternalConfig): ExternalTaskProvider { return this.options.provider?.(config) ?? this.registry.create(config) }
+  private async provider(config: ExternalConfig): Promise<ExternalTaskProvider> {
+    return (await this.options.provider?.(config)) ?? this.registry.create(config)
+  }
   async discoverProjects(raw?: unknown) {
     await this.ready
-    const config = raw ? normalizeConnection(raw, this.registry, this.state.config, true) : this.state.config
+    const config = raw ? await this.normalizeDraft(raw, true) : this.state.config
     if (!config) throw new Error('configure a connection first')
     const descriptor = this.registry.get(config.provider).descriptor
-    const provider = this.provider(config)
+    const provider = await this.provider(config)
     if (!descriptor.capabilities.projectDiscovery || !provider.listProjects) throw new Error('project discovery is not supported')
     return provider.listProjects(AbortSignal.timeout(30_000))
   }
@@ -168,7 +239,7 @@ export class ExternalSyncService {
     await this.ready
     if (!this.state.config) throw new Error('configure a connection first')
     const definition = this.registry.get(this.state.config.provider)
-    const provider = this.provider(this.state.config)
+    const provider = await this.provider(this.state.config)
     if (!definition.descriptor.capabilities.accountDiscovery || !provider.getAccount) throw new Error('this provider requires an explicit assignee account')
     return provider.getAccount(AbortSignal.timeout(30_000))
   }
@@ -187,7 +258,13 @@ export class ExternalSyncService {
     let committed = false
     try {
       await this.options.store.load()
-      const provider = this.provider(config)
+      const provider = await this.provider(config)
+      // The provider that can identify its own account (Jira scopes the read
+      // to currentUser()) is authoritative: a hand-typed login name would not
+      // match the assignee display name and would import nothing.
+      let account = config.account
+      if (provider.getAccount !== undefined) account = (await provider.getAccount(signal)).account || account
+      else if (!account) throw new Error('sync account is required')
       let mappings = config.mappings
       if (config.provider === 'zentao' && config.includeUnmapped) {
         if (!provider.listProjects) throw new Error('scope discovery is required for unmapped synchronization')
@@ -229,6 +306,24 @@ export class ExternalSyncService {
             if (seen.has(key)) continue
             seen.add(key)
             const task = byKey.get(key)
+            // A board-created Jira issue may later be assigned to the same
+            // account and appear in imports. Reuse its card, preserving local
+            // fields and surfacing differences instead of creating a duplicate.
+            if (!task && !links[key] && !ignored.has(key) && config.provider === 'jira') {
+              const linked = ledger.tasks.find(candidate => !candidate.external && candidate.jira?.key === item.id && candidate.jira.url === item.url)
+              if (linked) {
+                links[key] = linked.id
+                if (linked.trashedAt !== undefined) { ignored.add(key); result.ignored++; continue }
+                if (linked.status === 'archived') { result.unchanged++; continue }
+                const conflicts = (['title', 'description', 'urgency'] as const).filter(field => linked[field] !== item[field])
+                linked.external = { connectionId: config.id, provider: config.provider, providerName: this.registry.get(config.provider).descriptor.name,
+                  item, syncedAt: result.at, conflicts: ['done', 'canceled'].includes(linked.status) ? [] : conflicts }
+                linked.version++; linked.updatedAt = result.at
+                changed.push(linked); byKey.set(key, linked); result.updated++
+                if (linked.external.conflicts.length) result.conflicts++
+                continue
+              }
+            }
             if (task) links[key] = task.id
             if (!task && links[key]) ignored.add(key)
             if (task?.trashedAt !== undefined) { ignored.add(key); result.ignored++; continue }
@@ -236,7 +331,7 @@ export class ExternalSyncService {
             if (task?.status === 'archived') { result.unchanged++; continue }
             const source: ExternalSource = { connectionId: config.id, provider: config.provider, providerName: this.registry.get(config.provider).descriptor.name, item, syncedAt: result.at, conflicts: [] }
             if (!task) {
-              if (item.closed || !(item.assignees ?? [item.assignedTo]).includes(config.account)) continue
+              if (item.closed || !(item.assignees ?? [item.assignedTo]).includes(account)) continue
               const created: TaskRecord = { id: newTaskId(), title: item.title, description: item.description, urgency: item.urgency,
                 workspaceId, prompt: '', status: config.importStatus ?? 'backlog', blocked: false, execution: { mode: 'claim' },
                 isolation: defaultIsolationOf(ledger.settings), permission: defaultPermissionOf(ledger.settings),

@@ -258,6 +258,8 @@ export type StorageMigrationResult = StorageStatus & { migrated: boolean; warnin
 
 /** Update-board-settings request body (0.5.0; whole-object replace semantics). */
 export type UpdateSettingsBody = {
+  /** Whether Jira agent tools are registered. */
+  jiraToolsEnabled?: boolean
   dependenciesEnabled?: boolean
   dependencyGates?: BoardSettings['dependencyGates']
   /** Default code isolation for NEW tasks ('worktree' | 'none'). */
@@ -286,6 +288,10 @@ export type UpdateSettingsBody = {
   dispatchIntervalMs?: number
   /** Maximum completed (done) tasks displayed on the board; defaults to 50 (10–500). */
   completedDisplayLimit?: number
+  /** The Jira project each workspace creates issues in, keyed by workspace. */
+  jiraTargets?: BoardSettings['jiraTargets']
+  /** The board column → Jira transition names, keyed by workspace. */
+  jiraTransitions?: BoardSettings['jiraTransitions']
 }
 
 /** Prompt completion item for skills and slash commands (0.5.5). */

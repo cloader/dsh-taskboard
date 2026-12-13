@@ -630,6 +630,8 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
   const [confirmPurge, setConfirmPurge] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [confirmArchive, setConfirmArchive] = useState(false)
+  const [jiraRecoveryMode, setJiraRecoveryMode] = useState<'reset' | 'confirm' | undefined>()
+  const [jiraResetError, setJiraResetError] = useState('')
   // Top action buttons (duplicate / save-as-template / run / reuse-run)
   // share one in-flight guard: a double click used to fire duplicate runs or
   // copies while the first round-trip was still pending (review P0).
@@ -680,6 +682,20 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
   // acceptance-review loop); the host gate enforces the same invariant.
   const pendingCommentCount = task.comments.filter(c => c.systemKey === undefined && c.threadId === undefined && c.deliveredAt === undefined).length
   const canDeliver = task.status === 'in_review' && (comment.trim().length > 0 || pendingCommentCount > 0)
+
+  const resolveJiraAcceptance = async (mode: 'reset' | 'confirm'): Promise<void> => {
+    setJiraResetError('')
+    try {
+      const response = await fetch(`/dsh-taskboard/tasks/${encodeURIComponent(task.id)}/jira-acceptance-${mode}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ifVersion: task.version, confirmCheckedJira: true })
+      })
+      const result = await response.json() as { ok: boolean; error?: { message: string } }
+      if (!response.ok || !result.ok) throw new Error(result.error?.message ?? 'Jira recovery failed')
+      setJiraRecoveryMode(undefined)
+      await controller.refresh()
+    } catch (error) { setJiraResetError(error instanceof Error ? error.message : String(error)) }
+  }
 
   /** Fire one top action under the shared busy guard; re-enable on settle. */
   const runAction = (action: () => Promise<unknown>): void => {
@@ -880,6 +896,27 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
       </div>
 
       {task.external && <ExternalSourcePanel task={task} />}
+
+      {task.jira && <section className="dsh-atb-diag-sec">
+        <h4>{t('jira.issue')}</h4>
+        {task.jira.key && /^https?:\/\//i.test(task.jira.url) && <a href={task.jira.url} target="_blank" rel="noopener noreferrer">{task.jira.key}</a>}
+        {task.jira.error && <p role="alert">{task.jira.error}</p>}
+      </section>}
+      {task.jiraAcceptance && <section className="dsh-atb-diag-sec">
+        <h4>{t('jira.acceptancePending')}</h4>
+        <p role="alert">{task.jiraAcceptance.error ?? t('jira.acceptanceInProgress')}</p>
+        <p>{t('jira.acceptanceCheck')}</p>
+        {jiraRecoveryMode
+          ? <span className="dsh-atb-confirm">
+              <button type="button" className="dsh-atb-btn" onClick={() => void resolveJiraAcceptance(jiraRecoveryMode)}>{t(jiraRecoveryMode === 'confirm' ? 'jira.acceptanceConfirmDone' : 'jira.acceptanceConfirm')}</button>
+              <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode(undefined)}>{t('shared.cancel')}</button>
+            </span>
+          : <>
+              <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode('reset')}>{t('jira.acceptanceClear')}</button>
+              {task.status === 'in_review' && <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode('confirm')}>{t('jira.acceptanceMarkDone')}</button>}
+            </>}
+        {jiraResetError && <p role="alert">{jiraResetError}</p>}
+      </section>}
 
       {(isReviewOrDone || hasReport) && (
         <>

@@ -7,6 +7,7 @@ import { registerTaskboardRoutes } from '../src/host/routes.ts'
 import { ExternalSyncService } from '../src/host/external-sync.ts'
 import { ZentaoProvider } from '../src/host/zentao.ts'
 import { TaskStore } from '../src/host/store.ts'
+import { watchJiraTools } from '../src/host/jira-tool-toggle.ts'
 import { ExternalProviderRegistry } from '../src/host/external-provider.ts'
 import { createBuiltinProviders } from '../src/host/external-providers.ts'
 import { TapdProvider } from '../src/host/tapd.ts'
@@ -158,4 +159,47 @@ describe('external sync HTTP integration', () => {
       expect((await service.sync()).created).toBe(0)
     } finally { service.dispose(); dispose(); await close(server); await close(tracker); await rm(dir, { recursive: true, force: true }) }
   })
+  it('toggles Jira tools through the external settings route and preserves other settings', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tb-jira-tools-http-'))
+    const store = new TaskStore({ file: join(dir, 'tasks.json') })
+    await store.mutate('settings-updated', ledger => { ledger.settings = { defaultIsolation: 'worktree' }; return [] })
+    const registered = new Set<string>()
+    const sections = new Set<string>()
+    const toolCtx = {
+      tools: { register: (tool: { name: string }) => { registered.add(tool.name); return () => { registered.delete(tool.name) } } },
+      systemPrompt: { section: (section: { name: string }) => { sections.add(section.name); return () => { sections.delete(section.name) } } }
+    }
+    const stop = watchJiraTools(toolCtx, store, Promise.resolve(), { client: async () => undefined })
+    const service = new ExternalSyncService({ file: join(dir, 'external.json'), store, workspaceExists: () => true })
+    const routes: Array<{ path: string; handler: (req: never, res: never) => void }> = []
+    const dispose = registerTaskboardRoutes({ webServer: { register: (route: typeof routes[number]) => { routes.push(route); return () => {} } } } as never,
+      { store, workspaces: { list: () => [], get: () => undefined, resolveByPath: async () => undefined }, now: Date.now, externalSync: service })
+    const server = createServer((req, res) => {
+      const route = routes.filter(r => req.url?.startsWith(r.path)).sort((a, b) => b.path.length - a.path.length)[0]
+      if (route) route.handler(req as never, res as never)
+      else { res.writeHead(404); res.end() }
+    })
+    const base = await listen(server)
+    const post = async (enabled: unknown) => {
+      const response = await fetch(`${base}/dsh-taskboard/external/jira-tools`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })
+      return response.status
+    }
+    const status = async () => (await fetch(`${base}/dsh-taskboard/external`).then(response => response.json())).value
+    try {
+      expect((await status()).jiraToolsEnabled).toBe(false)
+      expect(registered.size).toBe(0)
+      expect(await post(true)).toBe(200)
+      expect((await status()).jiraToolsEnabled).toBe(true)
+      expect(registered.size).toBe(5)
+      expect(sections.has('plugin:dsh-taskboard:jira')).toBe(true)
+      expect(store.snapshot().settings).toMatchObject({ defaultIsolation: 'worktree', jiraToolsEnabled: true })
+      expect(await post('true')).toBe(400)
+      expect(registered.size).toBe(5)
+      expect(await post(false)).toBe(200)
+      expect((await status()).jiraToolsEnabled).toBe(false)
+      expect(registered.size).toBe(0)
+      expect(sections.size).toBe(0)
+    } finally { stop(); service.dispose(); dispose(); await close(server); await rm(dir, { recursive: true, force: true }) }
+  })
+
 })

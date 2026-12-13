@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n/runtime.ts'
 import type { ExternalProject, ExternalSyncStatus, ProviderDescriptor } from '../../shared/external.ts'
 import type { WorkspaceView } from '../../shared/api.ts'
@@ -44,11 +44,16 @@ export function ExternalSyncPanel() {
   const [message, setMessage] = useState('')
   const [action, setAction] = useState('')
   const [savedDraft, setSavedDraft] = useState<string>()
+  const jiraToolsRevision = useRef(0)
   const descriptor = status?.providers?.find(p => p.id === providerId)
   const authentication = descriptor?.authModes.find(m => m.id === authMode)
   const effectiveAccount = providerId === 'zentao' && reuseLogin ? (credentials.username ?? '').trim() : account
+  const jiraLoginKey = authMode === 'password' ? 'username' : 'email'
   const canKeepCredentials = status?.config?.provider === providerId && status.config.authMode === authMode
-    && status.config.account === effectiveAccount && status.config.baseUrl === baseUrl.replace(/\/$/, '')
+    && (providerId === 'jira'
+      ? (credentials[jiraLoginKey] ?? '') === (status.credentialValues?.[jiraLoginKey] ?? '')
+      : status.config.account === effectiveAccount)
+    && status.config.baseUrl === baseUrl.replace(/\/$/, '')
   const draft = () => ({ provider: providerId, baseUrl, account: effectiveAccount, authMode, credentials, settings, itemTypes, since, intervalMinutes: Number(interval), importStatus, ...(providerId === 'zentao' ? { mappingMode, includeUnmapped, mappings: mappings.filter(m => includeUnmapped || m.workspaceId) } : { mappings }) })
   const fingerprint = (values = draft()) => JSON.stringify({ ...values,
     itemTypes: [...values.itemTypes].sort(),
@@ -61,7 +66,7 @@ export function ExternalSyncPanel() {
   }, [status, savedDraft, currentDraft])
   const selectProvider = (p: ProviderDescriptor) => {
     setProviderId(p.id); setBaseUrl(p.defaultBaseUrl); setAuthMode(p.authModes[0]!.id)
-    setReuseLogin(true); setMappingMode('project'); setIncludeUnmapped(false)
+    setReuseLogin(true); setMappingMode('project'); setIncludeUnmapped(false); setAccount('')
     setCredentials({}); setSettings(Object.fromEntries((p.settingsFields ?? []).map(f => [f.key, f.defaultValue])))
     setItemTypes([p.capabilities.itemTypes[0]!]); setProjects([]); setProjectsLoaded(false); setMappings(p.id === 'zentao' ? [] : [{ projectId: '', workspaceId: '' }])
   }
@@ -86,14 +91,25 @@ export function ExternalSyncPanel() {
   useEffect(() => {
     let active = true
     const timer = setInterval(() => {
-      void externalRequest<Status>('').then(s => { if (active) setStatus(s) }).catch(() => {})
+      const revision = jiraToolsRevision.current
+      void externalRequest<Status>('').then(s => {
+        if (active) setStatus(current => revision === jiraToolsRevision.current ? s : { ...s, jiraToolsEnabled: current?.jiraToolsEnabled })
+      }).catch(() => {})
     }, 3000)
     return () => { active = false; clearInterval(timer) }
   }, [])
   const act = async (path: string, body: unknown = {}) => {
+    if (path === '/jira-tools') jiraToolsRevision.current++
     setBusy(true); setAction(path); setMessage('')
     try {
       const result = await externalRequest<unknown>(path, body)
+      if (path === '/jira-tools') {
+        if (!result || typeof result !== 'object' || !('enabled' in result) || typeof result.enabled !== 'boolean') throw new Error('Invalid Jira tool setting response')
+        const enabled = result.enabled
+        setStatus(current => current ? { ...current, jiraToolsEnabled: enabled } : current)
+        setMessage(t('ext.success'))
+        return
+      }
       if (path === '/projects') {
         const scopes = result as ExternalProject[]
         setProjects(scopes); setProjectsLoaded(true)
@@ -106,8 +122,12 @@ export function ExternalSyncPanel() {
       const next = await externalRequest<Status>('')
       if (path === '/config') {
         const savedCredentials = next.credentialValues ?? {}
+        const savedBaseUrl = next.config?.baseUrl ?? baseUrl
+        const savedAccount = next.config?.account ?? account
         setCredentials(savedCredentials)
-        setSavedDraft(fingerprint({ ...draft(), credentials: savedCredentials }))
+        setBaseUrl(savedBaseUrl)
+        setAccount(savedAccount)
+        setSavedDraft(fingerprint({ ...draft(), baseUrl: savedBaseUrl, account: savedAccount, credentials: savedCredentials }))
       }
       setStatus(next); setMessage(path === '/projects' ? t(providerId === 'zentao' ? (includeUnmapped ? 'ext.unmappedMappingsFound' : 'ext.mappingsFound') : 'ext.projectsFound', { count: (result as ExternalProject[]).length }) : t('ext.success'))
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }
@@ -122,7 +142,7 @@ export function ExternalSyncPanel() {
       <label>{t('ext.url')}<input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} /></label>
       {providerId !== 'zentao' && <>
         <label>{t('ext.account')}<input value={account} onChange={e => setAccount(e.target.value)} /></label>
-        {!descriptor?.capabilities.accountDiscovery && <p>{t('ext.manualAccount')}</p>}
+        <p>{t(descriptor?.capabilities.accountDiscovery ? 'ext.accountAuto' : 'ext.manualAccount')}</p>
       </>}
       <label>{t('ext.authMode')}<select value={authMode} onChange={e => { setAuthMode(e.target.value); setCredentials({}) }}>
         {descriptor?.authModes.map(m => <option key={m.id} value={m.id}>{t(m.label)}</option>)}
@@ -130,6 +150,11 @@ export function ExternalSyncPanel() {
       {authentication?.fields.map(field => <label key={field.key}>{t(field.label)}<input type={field.secret === false ? 'text' : 'password'} autoComplete={field.secret === false ? 'username' : 'new-password'} value={credentials[field.key] ?? ''}
         placeholder={canKeepCredentials && status?.credentialPresent[field.key] ? t('ext.tokenSaved') : ''}
         onChange={e => setCredentials({ ...credentials, [field.key]: e.target.value })} /></label>)}
+      {providerId === 'jira' && <>
+        <label style={{ flexDirection: 'row', alignItems: 'center' }}><input type="checkbox" style={{ width: 'auto' }}
+          checked={status?.jiraToolsEnabled === true} onChange={e => { void act('/jira-tools', { enabled: e.target.checked }) }} />{t('ext.jiraToolsEnabled')}</label>
+        <p>{t('ext.jiraToolsHint')}</p>
+      </>}
       {providerId === 'zentao' && <>
         <label style={{ flexDirection: 'row', alignItems: 'center' }}><input type="checkbox" style={{ width: 'auto' }} checked={reuseLogin}
           onChange={e => { setReuseLogin(e.target.checked); if (!e.target.checked && !account) setAccount(credentials.username ?? '') }} />{t('ext.reuseLogin')}</label>

@@ -142,6 +142,11 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
       queueMaxAgeMinutes,
       dispatchIntervalMs,
       completedDisplayLimit: completedLimit,
+      // The settings write replaces the whole object, so Jira settings
+      // controlled by the external tab must travel with it.
+      ...(state.ledger.settings?.jiraToolsEnabled === undefined ? {} : { jiraToolsEnabled: state.ledger.settings.jiraToolsEnabled }),
+      ...(state.ledger.settings?.jiraTargets === undefined ? {} : { jiraTargets: state.ledger.settings.jiraTargets }),
+      ...(state.ledger.settings?.jiraTransitions === undefined ? {} : { jiraTransitions: state.ledger.settings.jiraTransitions }),
     }).then(ok => {
       if (ok) controller.closeSettings()
     })
@@ -510,7 +515,7 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
             </div>
           </section>
         </div>
-        <div className="dsh-atb-modal-body" id="dsh-atb-settings-panel-external" role="tabpanel" aria-labelledby="dsh-atb-settings-tab-external" hidden={section !== 'external'}>
+        <div className="dsh-atb-modal-body" id="dsh-taskboard-settings-panel-external" role="tabpanel" aria-labelledby="dsh-taskboard-settings-tab-external" hidden={section !== 'external'}>
           <ExternalSyncPanel />
         </div>
 

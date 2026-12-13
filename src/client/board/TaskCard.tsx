@@ -145,6 +145,8 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
         {task.title}
       </div>
       {task.external && <small>{task.external.providerName ?? task.external.provider} · {externalTypeLabel(task.external.item.type, t)} #{task.external.item.id}{task.external.conflicts.length > 0 ? ' ⚠' : ''}</small>}
+      {!task.external && task.jira?.key && <small>Jira · {task.jira.key}</small>}
+      {task.jiraAcceptance && <small title={t('jira.acceptancePending')}>Jira ⚠</small>}
       
       {(task.status === 'in_review' || task.status === 'done') && (
         <div className="dsh-atb-card-deliverable">
