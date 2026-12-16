@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import type { BoardController } from '../controller.ts'
-import { taskSessionId, type TaskRecord } from '../../shared/protocol.ts'
+import { isArchivedAccepted, taskSessionId, type TaskRecord } from '../../shared/protocol.ts'
 import { checkNeedsHuman, fmtTime, isStaleClaim, shortId } from './format.ts'
 import { OUTCOME_KEYS, URGENCY_KEYS } from './labels.ts'
 import { useT } from '../i18n/runtime.ts'
@@ -230,6 +230,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
           </span>
         )}
         {task.status === 'done' && <span className="dsh-atb-badge" data-kind="done">{t('status.pill.done')}</span>}
+        {isArchivedAccepted(task) && <span className="dsh-atb-badge" data-kind="done">{t('card.badge.accepted')}</span>}
         {last !== undefined && (
           <span className="dsh-atb-badge" data-kind={last.outcome === 'running' ? 'running' : last.outcome}>
             {t(OUTCOME_KEYS[last.outcome] ?? last.outcome)}
