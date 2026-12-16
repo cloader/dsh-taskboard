@@ -277,6 +277,69 @@ describe('ExternalSessionSyncService (0.5.4)', () => {
     h.dispose()
   })
 
+  it('leaves archived tasks untouched across session events', async () => {
+    const h = await createHarness({ syncExternalSessions: true })
+    await h.store.mutate('task-created', (ledger) => {
+      ledger.tasks.push({
+        id: 't-archived-1', title: 'Archived', description: '', prompt: '', workspaceId: 'ws-a',
+        urgency: 'normal', status: 'archived', blocked: false, execution: { mode: 'claim' }, isolation: 'none',
+        version: 1, createdAt: 1000, updatedAt: 1000,
+        createdBy: { kind: 'agent', sessionId: 'sess-archived' }, updatedBy: { kind: 'user' },
+        comments: [], executions: [{
+          id: 'e-1', sessionId: 'sess-archived', trigger: 'manual', startedAt: 1000, endedAt: 2000, outcome: 'succeeded',
+        }],
+      })
+      return ledger.tasks
+    })
+    const before = h.store.get('t-archived-1')!
+    h.setTime(3000)
+    await h.emit('sess-archived', { type: 'turn/start', data: { turn: 1 } }, { header: { cwd: '/proj/a' } })
+    await h.emit('sess-archived', { type: 'user/message', data: { content: 'resume' } })
+    await h.emit('sess-archived', { type: 'turn/step', data: { step: 1 } })
+    await h.emit('sess-archived', { type: 'session/title', data: { title: 'New title' } })
+    await h.emit('sess-archived', { type: 'turn/end', data: { turn: 1, reason: 'stop' } })
+    const after = h.store.get('t-archived-1')!
+    expect(after).toEqual(before)
+    h.dispose()
+  })
+
+  it('scanActiveSessions leaves archived tasks untouched', async () => {
+    const store = new TaskStore({ file: join(dir, `led-scan-archived-${Math.random().toString(36).slice(2)}.json`) })
+    await store.mutate('settings-updated', (ledger) => {
+      ledger.settings = { syncExternalSessions: true }
+      return []
+    })
+    const liveSessions = new Map<string, Record<string, unknown>>()
+    const service = new ExternalSessionSyncService({
+      store,
+      workspaces: fakeWorkspaces(),
+      events: { onSessionEvent: () => () => {} },
+      sessions: {
+        get: (id) => liveSessions.get(id),
+        list: () => [...liveSessions.values()],
+      },
+      now: () => 5000,
+      scanIntervalMs: 0,
+    })
+    await store.mutate('task-created', (ledger) => {
+      ledger.tasks.push({
+        id: 't-scan-archived', title: 'Archived scan', description: '', prompt: '', workspaceId: 'ws-a',
+        urgency: 'normal', status: 'archived', blocked: false, execution: { mode: 'claim' }, isolation: 'none',
+        version: 1, createdAt: 1000, updatedAt: 1000,
+        createdBy: { kind: 'agent', sessionId: 'sess-scan-archived' }, updatedBy: { kind: 'user' },
+        comments: [], executions: [{
+          id: 'e-1', sessionId: 'sess-scan-archived', trigger: 'manual', startedAt: 1000, endedAt: 2000, outcome: 'succeeded',
+        }],
+      })
+      return ledger.tasks
+    })
+    const before = store.get('t-scan-archived')!
+    liveSessions.set('sess-scan-archived', { id: 'sess-scan-archived', state: 'running' })
+    await service.scanActiveSessions()
+    expect(store.get('t-scan-archived')).toEqual(before)
+    service.dispose()
+  })
+
   it('scanActiveSessions scans active external sessions and pulls in_review tasks to in_progress (0.5.5)', async () => {
     const store = new TaskStore({ file: join(dir, `led-scan-${Math.random().toString(36).slice(2)}.json`) })
     await store.mutate('settings-updated', (ledger) => {
