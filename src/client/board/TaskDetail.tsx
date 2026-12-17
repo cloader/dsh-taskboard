@@ -11,7 +11,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ExternalSourcePanel } from './ExternalSourcePanel.tsx'
 import type { BoardController } from '../controller.ts'
 import type { CommentRecord, ExecutionRecord, TaskRecord } from '../../shared/protocol.ts'
-import { canTransition, checklistProgress, taskAssociatedSessionIds, taskSessionId } from '../../shared/protocol.ts'
+import { canTransition, checklistProgress, isArchivedAccepted, taskAssociatedSessionIds, taskSessionId } from '../../shared/protocol.ts'
 import { useAlert } from './AlertModal.tsx'
 import { checkNeedsHuman, fmtTime, isStaleClaim, shortId } from './format.ts'
 import { MOVE_KEYS, OUTCOME_KEYS, STATUS_KEYS, URGENCY_KEYS } from './labels.ts'
@@ -23,7 +23,7 @@ import { useSessionJump } from './useSessionJump.tsx'
 /** Statuses a user may move this task to, per the state machine. */
 function moveTargets(task: TaskRecord): TaskRecord['status'][] {
   const all: TaskRecord['status'][] = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled', 'archived']
-  return all.filter(to => canTransition(task.status, to))
+  return all.filter(to => canTransition(task.status, to) && !(task.status === 'in_review' && to === 'archived'))
 }
 
 /**
@@ -682,6 +682,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
   // acceptance-review loop); the host gate enforces the same invariant.
   const pendingCommentCount = task.comments.filter(c => c.systemKey === undefined && c.threadId === undefined && c.deliveredAt === undefined).length
   const canDeliver = task.status === 'in_review' && (comment.trim().length > 0 || pendingCommentCount > 0)
+  const jiraAcceptanceTarget = task.jiraAcceptance?.target ?? 'done'
 
   const resolveJiraAcceptance = async (mode: 'reset' | 'confirm'): Promise<void> => {
     setJiraResetError('')
@@ -772,6 +773,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
             )}
             {task.execution.queuedRunAt !== undefined && <Chip icon="⏳" tone="urgent">{t('detail.chip.queuedRun', { time: fmtTime(task.execution.queuedRunAt) })}</Chip>}
             {needsHuman.needs && <Chip icon="🙋" tone="urgent" title={needsHuman.reason}>{needsHuman.reason ?? t('detail.chip.needsHuman')}</Chip>}
+            {isArchivedAccepted(task) && <Chip icon="✓" tone="done">{t('card.badge.accepted')}</Chip>}
             {task.blocked && <Chip icon="⛔" tone="urgent">{t('shared.blocked')}</Chip>}
             {dependencies.map(d => <Chip key={d.id} icon={d.satisfied ? '✓' : '⏳'} tone={d.satisfied ? undefined : 'urgent'}>{d.satisfied ? t('dependency.ready') : t('dependency.waiting')} {d.title} ({d.id}, {d.status})</Chip>)}
             {dependents.length > 0 && <Chip icon="ℹ">{t('dependency.referenced')} {dependents.map(d => `${d.title} (${d.id})`).join(', ')}</Chip>}
@@ -908,12 +910,12 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
         <p>{t('jira.acceptanceCheck')}</p>
         {jiraRecoveryMode
           ? <span className="dsh-atb-confirm">
-              <button type="button" className="dsh-atb-btn" onClick={() => void resolveJiraAcceptance(jiraRecoveryMode)}>{t(jiraRecoveryMode === 'confirm' ? 'jira.acceptanceConfirmDone' : 'jira.acceptanceConfirm')}</button>
+              <button type="button" className="dsh-atb-btn" onClick={() => void resolveJiraAcceptance(jiraRecoveryMode)}>{t(jiraRecoveryMode === 'confirm' ? (jiraAcceptanceTarget === 'archived' ? 'jira.acceptanceConfirmArchive' : 'jira.acceptanceConfirmDone') : 'jira.acceptanceConfirm')}</button>
               <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode(undefined)}>{t('shared.cancel')}</button>
             </span>
           : <>
               <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode('reset')}>{t('jira.acceptanceClear')}</button>
-              {task.status === 'in_review' && <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode('confirm')}>{t('jira.acceptanceMarkDone')}</button>}
+              {task.status === 'in_review' && <button type="button" className="dsh-atb-btn" onClick={() => setJiraRecoveryMode('confirm')}>{t(jiraAcceptanceTarget === 'archived' ? 'jira.acceptanceMarkArchive' : 'jira.acceptanceMarkDone')}</button>}
             </>}
         {jiraResetError && <p role="alert">{jiraResetError}</p>}
       </section>}

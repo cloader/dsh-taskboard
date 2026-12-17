@@ -10,7 +10,7 @@ import type { SessionArchiveResult } from '../shared/api.ts'
  */
 import type { AttachmentUpload, ChangeEvent, DiagnosticsResponse, QueueClearResponse, QueueSummary, DiffResponse, ImportCommitResponse, ImportPreviewResponse, MergeRepoResult, PromptCompletionsResponse, StorageStatus, TaskTemplate, TaskTemplateSpec, UpdateTaskBody, WorkspaceView } from '../shared/api.ts'
 import type { ChecklistItem, TaskLedger, TaskRecord, Urgency } from '../shared/protocol.ts'
-import { emptyLedger } from '../shared/protocol.ts'
+import { emptyLedger, isArchivedAccepted } from '../shared/protocol.ts'
 import type { TaskboardClient } from './api.ts'
 import type { SessionJumper, SessionJumpResult } from './session-jump.ts'
 import { translate } from './i18n/runtime.ts'
@@ -225,7 +225,7 @@ export class BoardController {
             Object.assign(patch, {
               archiveSessionsSupported: ledger.capabilities?.archiveSessions === true,
               ledger,
-              doneCount: typeof ledger.doneCount === 'number' ? ledger.doneCount : ledger.tasks.filter(t => t.status === 'done' && t.trashedAt === undefined).length,
+              doneCount: typeof ledger.doneCount === 'number' ? ledger.doneCount : ledger.tasks.filter(t => t.trashedAt === undefined && (t.status === 'done' || isArchivedAccepted(t))).length,
               queue: ledger.queue,
               selectedId: selected === undefined ? undefined : this.state.selectedId,
             })

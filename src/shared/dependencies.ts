@@ -1,4 +1,4 @@
-import { normalizeBlockedBy, type BoardSettings, type TaskLedger, type TaskRecord } from './protocol.ts'
+import { isArchivedAccepted, normalizeBlockedBy, type BoardSettings, type TaskLedger, type TaskRecord } from './protocol.ts'
 
 export type DependencyGate = 'agent' | 'manual' | 'scheduled' | 'review'
 export function dependenciesEnabled(settings: BoardSettings | undefined): boolean {
@@ -12,7 +12,7 @@ export function dependencyState(tasks: readonly TaskRecord[], task: TaskRecord) 
   return (task.blockedBy ?? []).map(id => {
     const prerequisite = byId.get(id)
     const satisfied = prerequisite !== undefined && prerequisite.workspaceId === task.workspaceId && prerequisite.trashedAt === undefined
-      && (prerequisite.status === 'in_review' || prerequisite.status === 'done')
+      && (prerequisite.status === 'in_review' || prerequisite.status === 'done' || isArchivedAccepted(prerequisite))
     return { id, title: prerequisite?.title ?? id, status: prerequisite?.status ?? 'missing', satisfied }
   })
 }

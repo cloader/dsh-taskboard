@@ -22,7 +22,7 @@ export const zh = {
   'dependency.prerequisites': '前置任务',
   'dependency.waiting': '等待前置任务：',
   'dependency.ready': '已满足',
-  'dependency.referenced': '被以下任务依赖；取消或归档后它们将等待，请调整依赖：',
+  'dependency.referenced': '被以下任务依赖；取消或未验收归档后它们将等待，请调整依赖：',
   'ext.requestInterval': '最小请求间隔（毫秒，0 关闭，最大 10000）',
   'ext.removeMapping': '删除第 {n} 个项目映射',
   'ext.lastAttempt': '最近尝试同步',
@@ -42,6 +42,8 @@ export const zh = {
   'jira.acceptanceConfirm': '我已检查 Jira，解除锁定',
   'jira.acceptanceMarkDone': 'Jira 已处理，完成卡片',
   'jira.acceptanceConfirmDone': '确认 Jira 已处理并完成卡片',
+  'jira.acceptanceMarkArchive': 'Jira 已处理，归档卡片',
+  'jira.acceptanceConfirmArchive': '确认 Jira 已处理并归档卡片',
   'ext.jiraToolsEnabled': '启用Jira Agent 工具(查询和操作jira)',
   'ext.jiraToolsHint': '勾选后立即启用 jira_* 工具；关闭后不再向后续对话注入，不影响任务同步。',
   'ext.heading': '外部任务同步',
@@ -233,6 +235,7 @@ export const zh = {
   'card.badge.checklistReview': '待验收：清单未全部勾选',
   'card.badge.checklist': '验收清单进度',
   'card.badge.pendingPurge': '待清除',
+  'card.badge.accepted': '已验收',
   'card.session.jumpTitle': '点击一键跳转到会话：{id}',
   'card.session.badge': '会话: {id}',
   'card.session.tagTitle': '所属会话：{id}（点击跳转）',
@@ -715,6 +718,7 @@ export const zh = {
   'sys.runAtMissed': '[系统] 定时执行错过触发时间（主机当时未运行），本次不再补跑；可手动执行或修改定时。',
   'sys.mergeSingle': '[系统] 分支 {branch} 已合并到主工作区（--no-ff）。',
   'sys.mergeMulti': '[系统] 分支已按仓库合并（--no-ff）：{summary}',
+  'sys.acceptedArchive': '[系统] 归档时视为验收通过。',
 
   // ── needs-human & review-desk keys ──
   'card.badge.needsHuman': '需人工介入',

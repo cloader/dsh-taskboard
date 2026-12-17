@@ -15,7 +15,6 @@ import type { JiraConnectionService } from './jira-connection.ts'
  * @module dsh-taskboard/host/routes
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -32,6 +31,8 @@ import {
   defaultIsolationOf,
   defaultPermissionOf,
   isValidRelRepoPath,
+  isArchivedAccepted,
+  acceptArchiveOnMove,
   newCommentId,
   newTaskId,
   normalizeBody,
@@ -60,6 +61,7 @@ import type { StorageCoordinator } from './storage.ts'
 import { ROUTE_PREFIX, SSE_PATH, type ApiFail, type ApiResult } from '../shared/api.ts'
 import type { TaskStore } from './store.ts'
 import { taskJiraIssue } from '../shared/jira-link.ts'
+import { moveTaskWithJiraAcceptance } from './task-acceptance.ts'
 import { ERR, ToolError } from './tools.ts'
 import type { WorkspaceFace } from './tools.ts'
 
@@ -499,7 +501,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           else await store.load()
           const ledger = store.snapshot()
           const excludeDone = url.searchParams.get('excludeDone') === 'true' || url.searchParams.get('excludeDone') === '1'
-          const doneCount = ledger.tasks.filter(t => t.status === 'done' && t.trashedAt === undefined).length
+          const doneCount = ledger.tasks.filter(t => t.trashedAt === undefined && (t.status === 'done' || isArchivedAccepted(t))).length
           // Retain completed prerequisites so dependency indicators remain accurate
           // even while the completed column is collapsed.
           const referenced = dependenciesEnabled(ledger.settings) ? new Set(ledger.tasks.flatMap(t => t.blockedBy ?? [])) : new Set<string>()
@@ -1028,10 +1030,12 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
               next = structuredClone(current)
               delete next.jiraAcceptance
               if (action === 'jira-acceptance-confirm') {
-                if (!canTransition(current.status, 'done')) throw new Error('Error: invalid_transition: task cannot be accepted')
-                next.status = 'done'
+                const target = current.jiraAcceptance.target ?? 'done'
+                if (!canTransition(current.status, target)) throw new Error('Error: invalid_transition: task cannot be accepted')
+                next.status = target
+                acceptArchiveOnMove(next, current.status, target, options.now())
                 next.updatedBy = { kind: 'user' }
-                syncClaim(next, 'done', options.now())
+                syncClaim(next, target, options.now())
               }
               next.version += 1
               next.updatedAt = options.now()
@@ -1049,52 +1053,16 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             const to = asStatus(status)
             if (task.trashedAt !== undefined || ifVersion !== task.version) throw new Error('Error: version_conflict: task changed before acceptance')
             if (!canTransition(task.status, to)) throw new Error(`Error: invalid_transition: illegal transition ${task.status} → ${to}`)
+            if (task.status === 'in_review' && to === 'archived') {
+              throw new Error('Error: invalid_transition: archiving an in_review task requires the session archive flow')
+            }
             if (to === 'done' && options.onTaskAccepted !== undefined && taskJiraIssue(task)) {
-              const reservationId = randomUUID()
-              let reserved: TaskRecord | undefined
-              await store.mutate('task-updated', ledger => {
-                const { index, task: current } = liveTaskAt(ledger, id)
-                if (current.version !== ifVersion) throw new Error(`Error: version_conflict: stale version ${ifVersion} (current ${current.version})`)
-                if (!canTransition(current.status, to)) throw new Error(`Error: invalid_transition: illegal transition ${current.status} → ${to}`)
-                if (current.jiraAcceptance) throw new Error('Error: invalid_input: check Jira and clear the previous acceptance warning first')
-                reserved = structuredClone(current)
-                reserved.jiraAcceptance = { id: reservationId, startedAt: options.now() }
-                reserved.version += 1
-                reserved.updatedAt = options.now()
-                ledger.tasks[index] = reserved
-                return [reserved]
-              })
-              let rejection: string | undefined
-              try { rejection = await options.onTaskAccepted(reserved!, AbortSignal.timeout(30_000)) }
-              catch (error) { rejection = error instanceof Error ? error.message : String(error) }
-              if (rejection !== undefined) {
-                await store.mutate('task-updated', ledger => {
-                  const { index, task: current } = liveTaskAt(ledger, id)
-                  if (current.jiraAcceptance?.id !== reservationId) throw new Error('Error: version_conflict: Jira acceptance reservation changed')
-                  const failed = structuredClone(current)
-                  failed.jiraAcceptance!.error = rejection!.slice(0, 1000)
-                  failed.version += 1
-                  failed.updatedAt = options.now()
-                  ledger.tasks[index] = failed
-                  return [failed]
-                }, { jiraAcceptanceId: reservationId })
-                throw new Error(`Error: jira_write_failed: ${rejection}. Check Jira before clearing the warning and retrying.`)
-              }
-              let completed: TaskRecord | undefined
-              await store.mutate('task-moved', ledger => {
-                const { index, task: current } = liveTaskAt(ledger, id)
-                if (current.jiraAcceptance?.id !== reservationId || !canTransition(current.status, to)) throw new Error('Error: version_conflict: Jira acceptance reservation changed')
-                completed = structuredClone(current)
-                delete completed.jiraAcceptance
-                completed.status = to
-                completed.version += 1
-                completed.updatedAt = options.now()
-                completed.updatedBy = { kind: 'user' }
-                syncClaim(completed, to, options.now())
-                ledger.tasks[index] = completed
-                return [completed]
-              }, { jiraAcceptanceId: reservationId })
-              json(res, { ok: true, value: summarize(completed!) })
+              const completed = await moveTaskWithJiraAcceptance({
+                store,
+                now: options.now,
+                onTaskAccepted: options.onTaskAccepted,
+              }, id, ifVersion, to)
+              json(res, { ok: true, value: summarize(completed) })
               return
             }
             let next: TaskRecord | undefined
@@ -1116,6 +1084,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
               if (task.status === 'todo' && to === 'in_progress') next.blocked = false
               // A user move records no holder; leaving in_progress releases any hold.
               syncClaim(next, to, options.now())
+              acceptArchiveOnMove(next, task.status, to, options.now())
               ledger.tasks[index] = next
               return [next]
             })

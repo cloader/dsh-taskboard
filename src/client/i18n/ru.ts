@@ -20,7 +20,7 @@ export const ru: TaskboardDict = {
   'dependency.prerequisites': 'Предварительные задачи',
   'dependency.waiting': 'Ожидает:',
   'dependency.ready': 'Выполнено',
-  'dependency.referenced': 'От этой задачи зависят другие; отмена или архивирование заблокирует их:',
+  'dependency.referenced': 'От этой задачи зависят другие; отмена или архивирование без принятия заблокирует их:',
 
   'ext.requestInterval': 'Минимальный интервал запросов (миллисекунды, 0 — выкл., максимум 10000)',
   'ext.removeMapping': 'Удалить привязку проекта {n}',
@@ -41,6 +41,8 @@ export const ru: TaskboardDict = {
   'jira.acceptanceConfirm': 'Я проверил Jira, разблокировать',
   'jira.acceptanceMarkDone': 'В Jira выполнено — завершить карточку',
   'jira.acceptanceConfirmDone': 'Подтвердить выполнение в Jira и завершить карточку',
+  'jira.acceptanceMarkArchive': 'В Jira выполнено — архивировать карточку',
+  'jira.acceptanceConfirmArchive': 'Подтвердить выполнение в Jira и архивировать карточку',
   'ext.jiraToolsEnabled': 'Включить инструменты Jira Agent (поиск и операции с Jira)',
   'ext.jiraToolsHint': 'Изменения сразу применяются к следующим шагам агента и не влияют на синхронизацию задач.',
   'ext.heading': 'Синхронизация внешних задач',
@@ -232,6 +234,7 @@ export const ru: TaskboardDict = {
   'card.badge.checklistReview': 'На проверке: в чек-листе приёмки есть непроверенные пункты',
   'card.badge.checklist': 'Прогресс чек-листа приёмки',
   'card.badge.pendingPurge': 'Ожидает очистки',
+  'card.badge.accepted': 'Принято',
   'card.session.jumpTitle': 'Нажмите, чтобы перейти к сессии: {id}',
   'card.session.badge': 'Сессия: {id}',
   'card.session.tagTitle': 'Связанная сессия: {id} (нажмите, чтобы перейти)',
@@ -716,6 +719,7 @@ export const ru: TaskboardDict = {
   'sys.runAtMissed': '[Система] Время разового запуска пропущено (хост был выключен); повторно не сработает. Запустите вручную или перенесите время.',
   'sys.mergeSingle': '[Система] Ветка {branch} слита в основное рабочее дерево (--no-ff).',
   'sys.mergeMulti': '[Система] Ветки слиты по каждому репо (--no-ff): {summary}',
+  'sys.acceptedArchive': '[Система] Заархивировано с принятием.',
 
   // ── needs-human & review-desk keys ──
   'card.badge.needsHuman': 'Требуется человек',
