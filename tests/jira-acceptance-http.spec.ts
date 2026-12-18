@@ -123,6 +123,31 @@ describe('Jira acceptance transaction', () => {
     expect(write).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects a direct HTTP move from in_review to archived', async () => {
+    const write = vi.fn(async () => undefined)
+    const { store, post } = await setup(write)
+    const res = await post('move', { ifVersion: 1, status: 'archived' })
+    expect(res.status).toBe(400)
+    expect(res.body.error?.message).toContain('session archive flow')
+    expect(store.get('task-1')?.status).toBe('in_review')
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('lets a person confirm an uncertain archive write to archived', async () => {
+    const { store, post } = await setup(async () => undefined)
+    await store.mutate('task-updated', ledger => {
+      const task = ledger.tasks.find(t => t.id === 'task-1')!
+      task.jiraAcceptance = { id: 'res-archive', startedAt: 1, error: 'response lost', target: 'archived' }
+      task.version += 1
+      return [task]
+    })
+    const version = store.get('task-1')!.version
+    const confirm = await post('jira-acceptance-confirm', { ifVersion: version, confirmCheckedJira: true })
+    expect(confirm.status).toBe(200)
+    expect(store.get('task-1')).toMatchObject({ status: 'archived' })
+    expect(store.get('task-1')?.comments.some(c => c.systemKey === 'sys.acceptedArchive')).toBe(true)
+  })
+
   it('retains an issue-creation error without a key after the ledger reloads', async () => {
     const { store, file } = await setup(async () => undefined)
     await store.mutate('task-updated', ledger => {

@@ -39,6 +39,7 @@ import {
   defaultPermissionOf,
   effectivePrompt,
   isClaim,
+  acceptArchiveOnMove,
   isClaimedBy,
   newChecklistItemId,
   newCommentId,
@@ -794,11 +795,14 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           const { index, task } = liveTaskAt(ledger, args.id)
           versionGuard(task, args.ifVersion)
           beforeTask = task
-          if (dependenciesEnabled(ledger.settings) && (to === 'canceled' || to === 'archived')) affectedDependents = referencingTasks(ledger.tasks, task.id).map(({ id, title }) => ({ id, title }))
+          if (dependenciesEnabled(ledger.settings) && (to === 'canceled' || (to === 'archived' && task.status === 'canceled'))) affectedDependents = referencingTasks(ledger.tasks, task.id).map(({ id, title }) => ({ id, title }))
 
           // Code-level gate: agents never complete a task.
           if (to === 'done') {
             throw new ToolError(ERR.forbidden, 'moving a task to done requires explicit user confirmation (GUI); agents cannot do it')
+          }
+          if (to === 'archived' && task.status === 'in_review') {
+            throw new ToolError(ERR.forbidden, 'archiving an in_review task requires the session archive flow; agents cannot accept a task')
           }
           if (!canTransition(task.status, to)) {
             throw new ToolError(ERR.invalidTransition, `illegal transition ${task.status} → ${to}`)
@@ -838,6 +842,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           if (isClaim(task.status, to)) next.blocked = false
           // Record the holder on a claim; every move out of in_progress releases it.
           syncClaim(next, to, deps.now(), isClaim(task.status, to) ? actor.sessionId : undefined)
+          acceptArchiveOnMove(next, task.status, to, deps.now())
           ledger.tasks[index] = next
           return [next]
         })

@@ -42,6 +42,7 @@ import type { JiraTransitionMap } from './host/jira-complete.ts'
 import { watchJiraTools } from './host/jira-tool-toggle.ts'
 import { TemplateStore } from './host/templates.ts'
 import { ExternalSessionSyncService } from './host/session-sync.ts'
+import { archiveTasksForArchivedSession } from './host/session-archive.ts'
 import { ERR, ToolError, registerTaskboardTools, workspaceFace, type WorkspaceFace } from './host/tools.ts'
 import { AssetStore } from './host/assets.ts'
 import { STORAGE_CONFIG_FILE, StorageCoordinator } from './host/storage.ts'
@@ -347,6 +348,18 @@ export function apply(ctx: Context): void {
       now,
     })
     workspaceDisposers.push(() => sessionSync.dispose())
+
+    // Archive the matching task when a session is archived from DSH.
+    workspaceDisposers.push(wsCtx.on('workspace/session-archived', request => {
+      void storeReady.then(() => archiveTasksForArchivedSession(request.sessionId, {
+        store,
+        now,
+        onTaskAccepted,
+        onError: (error, taskId) => console.error(`[dsh-taskboard] session archive task sync failed for ${taskId}:`, error),
+      })).catch(error => {
+        console.error('[dsh-taskboard] session archive task sync failed:', error)
+      })
+    }))
 
     // The narrow git face shared by execution (worktree isolation) and the
     // routes (merge / remove / workspace detection), plus the shared

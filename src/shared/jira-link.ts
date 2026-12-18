@@ -45,14 +45,21 @@ export function jiraLinkOf(value: unknown): JiraLink | undefined {
   }
 }
 
+export type AcceptanceTarget = 'done' | 'archived'
+
 /** A write-back whose outcome must be resolved before moving the card. */
-export type JiraAcceptance = { id: string; startedAt: number; error?: string }
+export type JiraAcceptance = { id: string; startedAt: number; error?: string; target?: AcceptanceTarget }
 
 export function jiraAcceptanceOf(value: unknown): JiraAcceptance | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
   if (typeof record.id !== 'string' || !record.id || typeof record.startedAt !== 'number' || !Number.isFinite(record.startedAt)) return undefined
-  return { id: record.id, startedAt: record.startedAt, ...(typeof record.error === 'string' ? { error: record.error } : {}) }
+  return {
+    id: record.id,
+    startedAt: record.startedAt,
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(record.target === 'done' || record.target === 'archived' ? { target: record.target } : {}),
+  }
 }
 
 /** The Jira issue linked to a created card or imported from external sync. */

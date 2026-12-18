@@ -386,6 +386,24 @@ describe('taskboard routes', () => {
     expect(bodyExcludedNum.value.tasks.some((t: any) => t.id === doneId)).toBe(false)
   })
 
+  it('counts accepted archived tasks in doneCount but not canceled archives', async () => {
+    const accepted = (await post('/dsh-taskboard/tasks', { title: 'Accepted archive', workspaceId: 'ws-a', urgency: 'normal' })).json.value.id as string
+    await post(`/dsh-taskboard/tasks/${accepted}/move`, { ifVersion: 1, status: 'in_progress' })
+    await post(`/dsh-taskboard/tasks/${accepted}/move`, { ifVersion: 2, status: 'in_review' })
+    await post(`/dsh-taskboard/tasks/${accepted}/move`, { ifVersion: 3, status: 'done' })
+    const archived = await post(`/dsh-taskboard/tasks/${accepted}/move`, { ifVersion: 4, status: 'archived' })
+    expect(archived.json.value.status).toBe('archived')
+    expect(store.get(accepted)?.comments.some(c => c.systemKey === 'sys.acceptedArchive')).toBe(true)
+
+    const canceled = (await post('/dsh-taskboard/tasks', { title: 'Canceled archive', workspaceId: 'ws-a', urgency: 'normal' })).json.value.id as string
+    await post(`/dsh-taskboard/tasks/${canceled}/move`, { ifVersion: 1, status: 'canceled' })
+    await post(`/dsh-taskboard/tasks/${canceled}/move`, { ifVersion: 2, status: 'archived' })
+    expect(store.get(canceled)?.comments.some(c => c.systemKey === 'sys.acceptedArchive')).toBe(false)
+
+    const state = await (await fetch(`${base}/dsh-taskboard/state`)).json()
+    expect(state.value.doneCount).toBe(1)
+  })
+
   it('lists workspaces for the picker (with git availability)', async () => {
     const res = await fetch(`${base}/dsh-taskboard/workspaces`)
     const body = await res.json()

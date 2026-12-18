@@ -318,7 +318,7 @@ export class ExternalSessionSyncService {
     if (this.deps.sessions === undefined) return
 
     const now = this.deps.now()
-    const tasks = snapshot.tasks.filter(t => t.trashedAt === undefined)
+    const tasks = snapshot.tasks.filter(t => t.trashedAt === undefined && t.status !== 'archived')
 
     for (const task of tasks) {
       const sessionId = task.claimedBy ?? task.executions[task.executions.length - 1]?.sessionId
@@ -353,7 +353,7 @@ export class ExternalSessionSyncService {
         if (task.title !== normalizedReal && (isPlaceholder || isAutoCreated)) {
           await this.deps.store.mutate('task-updated', (ledger) => {
             const current = ledger.tasks.find(t => t.id === task.id)
-            if (current === undefined || current.trashedAt !== undefined) return undefined
+            if (current === undefined || current.trashedAt !== undefined || current.status === 'archived') return undefined
             if (current.title !== normalizedReal) {
               current.title = normalizedReal
               current.updatedAt = now
@@ -369,7 +369,7 @@ export class ExternalSessionSyncService {
         if (task.status !== 'in_progress') {
           await this.deps.store.mutate('task-updated', (ledger) => {
             const current = ledger.tasks.find(t => t.id === task.id)
-            if (current === undefined || current.trashedAt !== undefined) return undefined
+            if (current === undefined || current.trashedAt !== undefined || current.status === 'archived') return undefined
             current.status = 'in_progress'
             current.claimedBy = sessionId
             current.claimedAt = current.claimedAt ?? now
@@ -478,7 +478,7 @@ export class ExternalSessionSyncService {
       const task = ledger.tasks.find(
         t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
       )
-      if (task === undefined || task.trashedAt !== undefined) return undefined
+      if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
 
       let changed = false
       if (task.status !== 'in_progress') {
@@ -551,7 +551,7 @@ export class ExternalSessionSyncService {
       )
 
       if (existing !== undefined) {
-        if (existing.trashedAt !== undefined) return undefined
+        if (existing.trashedAt !== undefined || existing.status === 'archived') return undefined
         // If already in_progress and holding claim, ensure running execution
         if (existing.status === 'in_progress' && existing.claimedBy === sessionId) {
           const hasRunning = existing.executions.some(e => e.sessionId === sessionId && e.outcome === 'running')
@@ -651,7 +651,7 @@ export class ExternalSessionSyncService {
       const task = ledger.tasks.find(
         t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
       )
-      if (task === undefined || task.trashedAt !== undefined) return undefined
+      if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
 
       let changed = false
       if (text.trim().length > 0) {
@@ -726,7 +726,7 @@ export class ExternalSessionSyncService {
       const task = ledger.tasks.find(
         t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
       )
-      if (task === undefined || task.trashedAt !== undefined) return undefined
+      if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
       task.title = normalizeTitle(rawTitle)
       task.updatedAt = now
       task.updatedBy = { kind: 'user' }
@@ -760,7 +760,7 @@ export class ExternalSessionSyncService {
       const task = ledger.tasks.find(
         t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
       )
-      if (task === undefined || task.trashedAt !== undefined) return undefined
+      if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
 
       // Settle running execution
       let scheduledTrigger = false

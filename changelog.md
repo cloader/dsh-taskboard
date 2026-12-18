@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+### 0.10.6 — 2026-12-18
+
+- **归档会话时同步归档任务**：在 DSH 中归档会话或批量归档工作区会话时，当前关联该会话且处于待验收、已完成或已取消的任务自动归档。待验收任务视为验收通过，已取消任务不计为验收；已验收的归档任务满足依赖并计入完成统计。待规划、待办和进行中任务保持原状态，恢复会话不会恢复任务（[#125](https://github.com/cloader/dsh-taskboard/pull/125)）。感谢 [@cxymrzero](https://github.com/cxymrzero) 的贡献。
+- **Jira 验收保护**：归档待验收的 Jira 关联任务时先写回 Jira；写回失败或结果未确认时保留待验收并提示人工核对。Agent 和直接 HTTP 调用仍不能通过归档绕过人工验收。
+- **归档任务同步保护**：外部会话状态同步不再改动已归档任务。
+
+**English**
+
+- **Archive tasks with their sessions**: archiving a DSH session, including workspace bulk archiving, automatically archives tasks currently linked to that session when they are in review, done or canceled. In-review tasks are treated as accepted; canceled tasks are not. Accepted archived tasks satisfy dependencies and count toward completion statistics. Backlog, todo and in-progress tasks stay in place, and restoring a session does not restore its tasks ([#125](https://github.com/cloader/dsh-taskboard/pull/125)). Thanks to [@cxymrzero](https://github.com/cxymrzero) for the contribution.
+- **Jira acceptance protection**: Jira writeback happens before an in-review linked task is archived; if writeback fails or its result is uncertain, the task stays in review for manual reconciliation. Agents and direct HTTP calls cannot bypass human acceptance by archiving.
+- **Archived task sync protection**: external session status synchronization no longer changes archived tasks.
+
 ### 0.10.5 — 2026-12-10
 
 - **Jira 集成**：连接 Jira Cloud 或 Server/Data Center，将分配给当前账号的 issue 导入看板，按后端项目映射为新卡片创建 issue 和上传附件，并在人工验收时写回；Agent 可通过 `jira_*` 工具查询、评论和转换状态。凭据复用 DSH 凭据仓库；验收结果未确认时保留卡片并提示先核对 Jira（[#116](https://github.com/cloader/dsh-taskboard/pull/116)）。感谢 [@zhjdotxmsme](https://github.com/zhjdotxmsme) 的贡献。

@@ -41,6 +41,8 @@ import {
   parseCron,
   summarize,
   validateImportedTask,
+  isArchivedAccepted,
+  markArchivedAccepted,
   isValidRelRepoPath,
   normalizeBranchesMap,
   normalizeRepoEvidence,
@@ -50,6 +52,7 @@ import {
   taskSessionId,
   type TaskRecord,
 } from '../src/shared/protocol.ts'
+import { dependencyState } from '../src/shared/dependencies.ts'
 import { TASKBOARD_PROTOCOL } from '../src/host/protocol-text.ts'
 import { PLUGIN_VERSION } from '../src/shared/version.ts'
 import { TaskStore } from '../src/host/store.ts'
@@ -80,7 +83,40 @@ describe('state machine', () => {
     expect(canTransition('done', 'archived')).toBe(true)
     expect(canTransition('done', 'todo')).toBe(true)
     expect(canTransition('canceled', 'archived')).toBe(true)
+    expect(canTransition('in_review', 'archived')).toBe(true)
     expect(canTransition('archived', 'todo')).toBe(false)
+  })
+
+  it('recognizes archived acceptance only from its system comment marker', () => {
+    const base = {
+      id: 't-1', title: 'T', description: '', prompt: '', workspaceId: 'ws', urgency: 'normal',
+      status: 'in_review', blocked: false, execution: { mode: 'claim' }, version: 1,
+      createdAt: 1, updatedAt: 1, createdBy: { kind: 'user' }, updatedBy: { kind: 'user' },
+      comments: [], executions: [],
+    } as TaskRecord
+    expect(isArchivedAccepted(base)).toBe(false)
+    base.status = 'archived'
+    expect(isArchivedAccepted(base)).toBe(false)
+    markArchivedAccepted(base, 10)
+    markArchivedAccepted(base, 20)
+    expect(base.comments.filter(c => c.systemKey === 'sys.acceptedArchive')).toHaveLength(1)
+    expect(base.comments[0]?.createdAt).toBe(10)
+    expect(isArchivedAccepted(base)).toBe(true)
+    expect(isArchivedAccepted({ ...base, status: 'done' })).toBe(false)
+    expect(isArchivedAccepted({ ...base, comments: [] })).toBe(false)
+  })
+
+  it('treats only accepted archives as satisfied prerequisites', () => {
+    const base = {
+      id: 't-prior', title: 'Prior', description: '', prompt: '', workspaceId: 'ws', urgency: 'normal',
+      status: 'archived', blocked: false, execution: { mode: 'claim' }, version: 1,
+      createdAt: 1, updatedAt: 1, createdBy: { kind: 'user' }, updatedBy: { kind: 'user' },
+      comments: [], executions: [],
+    } as TaskRecord
+    const dependent = { ...base, id: 't-next', status: 'todo', blockedBy: ['t-prior'] } as TaskRecord
+    expect(dependencyState([base, dependent], dependent)[0]?.satisfied).toBe(false)
+    const accepted = { ...base, comments: [{ id: 'c-marker', body: '[系统] 归档时视为验收通过。', systemKey: 'sys.acceptedArchive', version: 1, createdAt: 2 }] } as TaskRecord
+    expect(dependencyState([accepted, dependent], dependent)[0]?.satisfied).toBe(true)
   })
 
   it('flags exactly todo→in_progress as the claim move', () => {
@@ -744,6 +780,8 @@ describe('taskboard tools', () => {
     await move.execute({ id: 't-1', status: 'in_review', ifVersion: after.task.version }, agentExec('/proj/a'))
     const review = await tools.get('taskboard_get')!.execute({ id: 't-1' }, agentExec('/proj/a')) as { task: { version: number } }
     await expect(move.execute({ id: 't-1', status: 'done', ifVersion: review.task.version }, agentExec('/proj/a')))
+      .rejects.toThrow(ERR.forbidden)
+    await expect(move.execute({ id: 't-1', status: 'archived', ifVersion: review.task.version }, agentExec('/proj/a')))
       .rejects.toThrow(ERR.forbidden)
   })
 

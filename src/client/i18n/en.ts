@@ -20,7 +20,7 @@ export const en: TaskboardDict = {
   'dependency.prerequisites': 'Prerequisites',
   'dependency.waiting': 'Waiting for:',
   'dependency.ready': 'Satisfied',
-  'dependency.referenced': 'Required by these tasks; canceling or archiving will block them until dependencies are changed:',
+  'dependency.referenced': 'Required by these tasks; canceling or archiving without acceptance will block them until dependencies are changed:',
   'ext.requestInterval': 'Minimum request interval (milliseconds, 0 off, maximum 10000)',
   'ext.removeMapping': 'Remove project mapping {n}',
   'ext.lastAttempt': 'Last sync attempt',
@@ -40,6 +40,8 @@ export const en: TaskboardDict = {
   'jira.acceptanceConfirm': 'I checked Jira; unlock',
   'jira.acceptanceMarkDone': 'Jira handled; complete card',
   'jira.acceptanceConfirmDone': 'Confirm Jira was handled and complete card',
+  'jira.acceptanceMarkArchive': 'Jira handled; archive card',
+  'jira.acceptanceConfirmArchive': 'Confirm Jira was handled and archive card',
   'ext.jiraToolsEnabled': 'Enable Jira Agent tools (query and manage Jira)',
   'ext.jiraToolsHint': 'Changes take effect immediately for subsequent agent steps and do not affect task sync.',
   'ext.heading': 'External task sync',
@@ -231,6 +233,7 @@ export const en: TaskboardDict = {
   'card.badge.checklistReview': 'In review: checklist has unchecked items',
   'card.badge.checklist': 'Acceptance checklist progress',
   'card.badge.pendingPurge': 'Pending purge',
+  'card.badge.accepted': 'Accepted',
   'card.session.jumpTitle': 'Click to jump to the session: {id}',
   'card.session.badge': 'Session: {id}',
   'card.session.tagTitle': 'Associated session: {id} (click to jump)',
@@ -713,6 +716,7 @@ export const en: TaskboardDict = {
   'sys.runAtMissed': '[System] The one-shot trigger time was missed (host was down); it will not re-fire. Run manually or reschedule.',
   'sys.mergeSingle': '[System] Branch {branch} merged into the main worktree (--no-ff).',
   'sys.mergeMulti': '[System] Branches merged per repo (--no-ff): {summary}',
+  'sys.acceptedArchive': '[System] Archived as accepted.',
 
   // ── needs-human & review-desk keys ──
   'card.badge.needsHuman': 'Needs Human',

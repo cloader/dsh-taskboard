@@ -102,4 +102,22 @@ describe('human waiting and delivery review UI', () => {
     expect(host.querySelector('.dsh-atb-file-path')?.textContent).toBe('src/a.ts')
     expect(host.querySelector('.dsh-atb-check-icon')).toBeNull()
   })
+
+  it('shows 已验收 only on accepted archives and keeps manual archive off in_review', async () => {
+    const accepted = task({
+      status: 'archived',
+      description: 'archived detail',
+      comments: [{ id: 'c-accept', body: '[系统] 归档时视为验收通过。', systemKey: 'sys.acceptedArchive', threadId: 'host', version: 1, createdAt: 2 }],
+    })
+    const card = await mount([accepted], 'card')
+    expect(card.host.textContent).toContain('已验收')
+    const detail = await mount([accepted], 'detail')
+    expect(detail.host.textContent).toContain('已验收')
+    const plain = await mount([task({ status: 'archived' })], 'card')
+    expect(plain.host.textContent).not.toContain('已验收')
+    const review = await mount([task({ status: 'in_review' })], 'detail')
+    expect(review.host.querySelector('[data-to="archived"]')).toBeNull()
+    const done = await mount([task({ status: 'done' })], 'detail')
+    expect(done.host.querySelector('[data-to="archived"]')).not.toBeNull()
+  })
 })

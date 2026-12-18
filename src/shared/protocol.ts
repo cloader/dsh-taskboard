@@ -55,7 +55,7 @@ const TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   backlog: ['todo', 'canceled'],
   todo: ['in_progress', 'backlog', 'canceled'],
   in_progress: ['in_review', 'todo', 'canceled'],
-  in_review: ['in_progress', 'todo', 'done', 'canceled'],
+  in_review: ['in_progress', 'todo', 'done', 'canceled', 'archived'],
   done: ['archived', 'todo'],
   canceled: ['archived', 'todo'],
   archived: [],
@@ -1374,6 +1374,33 @@ export function syncClaim(task: TaskRecord, to: TaskStatus, now: number, holder?
     task.claimedBy = holder
     task.claimedAt = now
   }
+}
+
+/** System comment marker for an archived task that was accepted on archive. */
+const ARCHIVED_ACCEPTED_SYSTEM_KEY = 'sys.acceptedArchive'
+
+/** Whether a task is an archived task that was accepted when archived. */
+export function isArchivedAccepted(task: Pick<TaskRecord, 'status' | 'comments'>): boolean {
+  return task.status === 'archived'
+    && task.comments.some(comment => comment.systemKey === ARCHIVED_ACCEPTED_SYSTEM_KEY)
+}
+
+/** Record acceptance on an archived task once (idempotent). */
+export function markArchivedAccepted(task: TaskRecord, now: number): void {
+  if (task.comments.some(comment => comment.systemKey === ARCHIVED_ACCEPTED_SYSTEM_KEY)) return
+  task.comments.push({
+    id: newCommentId(),
+    body: normalizeBody('[系统] 归档时视为验收通过。'),
+    threadId: 'host',
+    systemKey: ARCHIVED_ACCEPTED_SYSTEM_KEY,
+    version: 1,
+    createdAt: now,
+  })
+}
+
+/** Record acceptance when a move into archived comes from an accepted state. */
+export function acceptArchiveOnMove(task: TaskRecord, from: TaskStatus, to: TaskStatus, now: number): void {
+  if (to === 'archived' && (from === 'done' || from === 'in_review')) markArchivedAccepted(task, now)
 }
 
 /**
