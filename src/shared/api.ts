@@ -286,6 +286,8 @@ export type UpdateSettingsBody = {
   queueMaxAgeMinutes?: number
   /** Minimum milliseconds between scheduled session starts; defaults to 1000 and accepts 0 to disable throttling. */
   dispatchIntervalMs?: number
+  /** Apply a periodic task's completion policy (rearm/spawn) after successful manual runs too; defaults to false. */
+  manualRunsFollowPeriodicCompletion?: boolean
   /** Maximum completed (done) tasks displayed on the board; defaults to 50 (10–500). */
   completedDisplayLimit?: number
   /** The Jira project each workspace creates issues in, keyed by workspace. */

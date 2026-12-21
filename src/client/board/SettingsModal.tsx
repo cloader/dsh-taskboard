@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react'
 import { ExternalSyncPanel } from './ExternalSyncPanel.tsx'
 import type { BoardController } from '../controller.ts'
 import type { CatalogModelItem, CatalogPresetItem } from '../../shared/api.ts'
-import { BRANCH_NAME_MODES, DEFAULT_BRANCH_NAME_PREFIX, DEFAULT_COMPLETED_DISPLAY_LIMIT, DEFAULT_DISPATCH_INTERVAL_MS, DEFAULT_ISOLATION, DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_MAX_AGE_MINUTES, DEFAULT_SCHEDULE_MISSED_AFTER_MINUTES, MIN_COMPLETED_DISPLAY_LIMIT, MAX_COMPLETED_DISPLAY_LIMIT, allowClaimFromLinkedRootsOf, branchNameModeOf, branchNamePrefixOf, buildBranchName, completedDisplayLimitOf, defaultPermissionOf, defaultSyncExternalSessionsOf, dispatchIntervalMsOf, maxConcurrentOf, queueMaxAgeMinutesOf, scheduleMissedAfterMinutesOf, type BranchNameMode, type IsolationMode, type PermissionMode } from '../../shared/protocol.ts'
+import { BRANCH_NAME_MODES, DEFAULT_BRANCH_NAME_PREFIX, DEFAULT_COMPLETED_DISPLAY_LIMIT, DEFAULT_DISPATCH_INTERVAL_MS, DEFAULT_ISOLATION, DEFAULT_MAX_CONCURRENT, DEFAULT_QUEUE_MAX_AGE_MINUTES, DEFAULT_SCHEDULE_MISSED_AFTER_MINUTES, MIN_COMPLETED_DISPLAY_LIMIT, MAX_COMPLETED_DISPLAY_LIMIT, allowClaimFromLinkedRootsOf, branchNameModeOf, branchNamePrefixOf, buildBranchName, completedDisplayLimitOf, defaultPermissionOf, defaultSyncExternalSessionsOf, dispatchIntervalMsOf, manualRunsFollowPeriodicCompletionOf, maxConcurrentOf, queueMaxAgeMinutesOf, scheduleMissedAfterMinutesOf, type BranchNameMode, type IsolationMode, type PermissionMode } from '../../shared/protocol.ts'
 import { dependenciesEnabled } from '../../shared/dependencies.ts'
 import { localeStore, setLocalePreference, useT, type LocalePreference, type Translate } from '../i18n/runtime.ts'
 
@@ -57,6 +57,7 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
   const currentMissedAfterMinutes = scheduleMissedAfterMinutesOf(state.ledger.settings)
   const currentQueueMaxAgeMinutes = queueMaxAgeMinutesOf(state.ledger.settings)
   const currentDispatchIntervalMs = dispatchIntervalMsOf(state.ledger.settings)
+  const currentManualPeriodic = manualRunsFollowPeriodicCompletionOf(state.ledger.settings)
   const currentCompletedLimit = completedDisplayLimitOf(state.ledger.settings)
   const currentModel = state.ledger.settings?.defaultModel
   const currentModelKey = currentModel === undefined ? '' : JSON.stringify({ provider: currentModel.provider, model: currentModel.model })
@@ -85,6 +86,7 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
   const [draftMissedAfterMinutes, setDraftMissedAfterMinutes] = useState(String(currentMissedAfterMinutes))
   const [draftQueueMaxAgeMinutes, setDraftQueueMaxAgeMinutes] = useState(String(currentQueueMaxAgeMinutes))
   const [draftDispatchIntervalMs, setDraftDispatchIntervalMs] = useState(String(currentDispatchIntervalMs))
+  const [draftManualPeriodic, setDraftManualPeriodic] = useState(currentManualPeriodic)
   const [draftCompletedLimit, setDraftCompletedLimit] = useState(String(currentCompletedLimit))
   const [storagePath, setStoragePath] = useState(state.storage?.currentDirectory ?? '')
   const [storageTouched, setStorageTouched] = useState(false)
@@ -107,6 +109,7 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
     || draftBranchMode !== currentBranchMode || draftBranchPrefix !== currentBranchPrefix
     || draftMaxConcurrent !== String(currentMaxConcurrent) || draftMissedAfterMinutes !== String(currentMissedAfterMinutes)
     || draftQueueMaxAgeMinutes !== String(currentQueueMaxAgeMinutes) || draftDispatchIntervalMs !== String(currentDispatchIntervalMs)
+    || draftManualPeriodic !== currentManualPeriodic
     || draftCompletedLimit !== String(currentCompletedLimit)
   const effectiveStoragePath = storagePath.trim().length === 0 ? state.storage?.defaultDirectory ?? '' : storagePath.trim()
   const storageDirty = state.storage !== undefined && effectiveStoragePath !== state.storage.currentDirectory
@@ -141,6 +144,7 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
       scheduleMissedAfterMinutes: missedAfterMinutes,
       queueMaxAgeMinutes,
       dispatchIntervalMs,
+      manualRunsFollowPeriodicCompletion: draftManualPeriodic,
       completedDisplayLimit: completedLimit,
       // The settings write replaces the whole object, so Jira settings
       // controlled by the external tab must travel with it.
@@ -411,6 +415,10 @@ export function SettingsModal({ controller }: { controller: BoardController }) {
           <section className="dsh-atb-diag-sec">
             <h4>{t('set.schedule.heading')}</h4>
             <p className="dsh-atb-isolation-note">{t('set.schedule.hint')}</p>
+            <label>
+              <input type="checkbox" checked={draftManualPeriodic} onChange={e => setDraftManualPeriodic(e.target.checked)} /> {t('set.schedule.manualFollows')}
+            </label>
+            <p className="dsh-atb-isolation-note">{t('set.schedule.manualFollowsHint')}</p>
             <div className="dsh-atb-settings-numbers">
               <label>
                 <span>{t('set.schedule.concurrent')}</span>

@@ -477,6 +477,66 @@ describe('ExecutionService', () => {
     expect(successor!.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', periodicCompletion: 'spawn' })
   })
 
+  it('keeps a manual periodic rerun on the ordinary review path by default', async () => {
+    const store = await storeWith(task({ execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' } }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const result = await svc.run('t-run', 'manual')
+    if (!result.ok) throw new Error('run failed')
+    agents.idle(result.sessionId)
+    await waitFor(() => store.get('t-run')!.executions[0]!.outcome === 'succeeded')
+    const t = store.get('t-run')!
+    expect(t.status).toBe('in_review')
+    expect(t.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' })
+    expect(t.comments.some(c => c.systemKey === 'sys.periodicRearmed')).toBe(false)
+    svc.dispose()
+  })
+
+  it('re-arms a periodic task after a manual run when the board opt-in is enabled', async () => {
+    const store = await storeWith(task({ execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' } }))
+    await store.mutate('settings-updated', ledger => { ledger.settings = { manualRunsFollowPeriodicCompletion: true }; return [] })
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const result = await svc.run('t-run', 'manual')
+    if (!result.ok) throw new Error('run failed')
+    await store.mutate('task-moved', ledger => {
+      const t = ledger.tasks[0]!
+      t.status = 'in_review'
+      delete t.claimedBy
+      return [t]
+    })
+    agents.idle(result.sessionId)
+    await waitFor(() => store.get('t-run')!.executions[0]!.outcome === 'succeeded')
+    const t = store.get('t-run')!
+    expect(t.status).toBe('todo')
+    expect(t.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' })
+    expect(t.comments.some(c => c.systemKey === 'sys.periodicRearmed')).toBe(true)
+    svc.dispose()
+  })
+
+  it('keeps the default successor-card policy for a manual periodic run when the board opt-in is enabled', async () => {
+    const store = await storeWith(task({ execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000 } }))
+    await store.mutate('settings-updated', ledger => { ledger.settings = { manualRunsFollowPeriodicCompletion: true }; return [] })
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const result = await svc.run('t-run', 'manual')
+    if (!result.ok) throw new Error('run failed')
+    await store.mutate('task-moved', ledger => {
+      const t = ledger.tasks[0]!
+      t.status = 'in_review'
+      delete t.claimedBy
+      return [t]
+    })
+    agents.idle(result.sessionId)
+    await waitFor(() => store.snapshot().tasks.length === 2)
+    const [finished, successor] = store.snapshot().tasks
+    expect(finished!.status).toBe('in_review')
+    expect(finished!.execution).toEqual({ mode: 'claim' })
+    expect(successor).toMatchObject({ status: 'todo', spawnedFrom: 't-run' })
+    expect(successor!.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', periodicCompletion: 'spawn' })
+    svc.dispose()
+  })
+
   it('passes pinned model and reasoningEffort to agents.create', async () => {
     const store = await storeWith(task({
       model: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' },

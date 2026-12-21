@@ -613,6 +613,8 @@ export const zh = {
   'set.perm.current': '当前保存的默认：{current}。新建任务时预设的执行权限。',
   'set.schedule.heading': '定时调度',
   'set.schedule.hint': '立即生效于后续调度和执行。离线错过窗口只用于主机未运行时的历史触发；排队保质期为 0 时，已入队任务会跨重启保留。',
+  'set.schedule.manualFollows': '手动执行周期任务后沿用完成策略',
+  'set.schedule.manualFollowsHint': '默认关闭：手动执行成功后按普通流程进入待验收。开启后，手动执行周期任务成功时也按该任务的「定期任务完成后」处理（移回待办或新建待办），避免手动补跑后卡在待验收挡住下一轮定时。',
   'set.schedule.concurrent': '最大并发执行数（1–100）',
   'set.schedule.missedAfter': '离线错过超时后不补任务（分钟，1–1440）',
   'board.queue.chip': '排队{n}',

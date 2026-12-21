@@ -20,6 +20,7 @@ import {
   DEFAULT_MAX_CONCURRENT,
   effectivePrompt,
   isSpentOneShot,
+  manualRunsFollowPeriodicCompletionOf,
   newCommentId,
   newExecutionId,
   nextCronTime,
@@ -977,7 +978,12 @@ export class ExecutionService {
             delete t.claimedBy
             delete t.claimedAt
           }
-          const periodicCompletion = execution.trigger === 'scheduled' && t.execution.cron !== undefined
+          // Manual reruns normally use the ordinary review flow. With the opt-in
+          // board setting they honor the card's periodic completion policy too, so
+          // a manual catch-up run cannot stall the next cron window in review.
+          const followsPeriodicCompletion = execution.trigger === 'scheduled'
+            || (execution.trigger === 'manual' && manualRunsFollowPeriodicCompletionOf(ledger.settings))
+          const periodicCompletion = followsPeriodicCompletion && t.execution.cron !== undefined
             ? t.execution.periodicCompletion ?? 'spawn'
             : undefined
           // These policies are host-owned: an agent may follow the ordinary
