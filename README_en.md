@@ -261,6 +261,17 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ## Changelog
 
+### 0.10.7
+
+- Enable **Apply the periodic completion policy to manual runs** under **Scheduled execution** in board settings. After a successful manual run, the card returns to todo or stays in review with a new todo card for the next run. The option is off by default ([#128](https://github.com/cloader/dsh-taskboard/pull/128)). Thanks to [@qiyeren](https://github.com/qiyeren) for the contribution.
+- With this option enabled, a successful catch-up covers queued runs and all windows due by completion. Scheduling resumes at the next cron time without an immediate duplicate run. Failed or stopped runs leave queued work intact.
+- If a task is canceled, accepted, archived, returned to todo or reassigned during a run, the original session preserves the new state and owner when it finishes successfully. Agent handoff instructions reflect the trigger and board setting.
+
+### 0.10.6
+
+- Archiving a DSH session also archives linked tasks in review, done or canceled. Tasks in review count as accepted. Restoring the session leaves those tasks archived ([#125](https://github.com/cloader/dsh-taskboard/pull/125)). Thanks to [@cxymrzero](https://github.com/cxymrzero) for the contribution.
+- Tasks linked to Jira stay in review if acceptance writeback fails or cannot be confirmed. External session sync leaves archived tasks unchanged.
+
 ### 0.10.5
 
 Jira agent tools are disabled by default. Select Jira and enable **Enable Jira Agent tools (query and manage Jira)** to control their availability for subsequent agent steps; task synchronization is unaffected.
