@@ -612,7 +612,7 @@ export const en: TaskboardDict = {
   'set.schedule.heading': 'Scheduled execution',
   'set.schedule.hint': 'Takes effect for subsequent scheduler and execution checks. The offline window only classifies historical triggers while the host was down; a queue shelf life of 0 retains queued work across restarts.',
   'set.schedule.manualFollows': 'Apply the periodic completion policy to manual runs',
-  'set.schedule.manualFollowsHint': 'Off by default: a successful manual run uses the ordinary review settlement. When enabled, successful manual runs of periodic tasks also follow their "After periodic completion" policy (return to todo or create a new todo), so a manual catch-up run cannot stall the next cron window in review.',
+  'set.schedule.manualFollowsHint': 'Off by default. Successful manual runs normally go to review. When enabled, a successful manual run returns the card to todo or creates a new todo according to its policy. It covers all queued and due runs through completion. Scheduling resumes at the next cron time.',
   'set.schedule.concurrent': 'Maximum concurrent executions (1–100)',
   'set.schedule.missedAfter': 'Offline missed window, minutes (1–1440)',
   'board.queue.chip': 'Queued {n}',
