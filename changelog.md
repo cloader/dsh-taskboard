@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+### 0.10.7 — 2026-12-22
+
+- **手动补跑周期任务**。在「看板设置 → 定时调度」中开启「手动执行周期任务后沿用完成策略」，手动执行成功后，原卡会按设置移回待办，或留在待验收并新建一张待办卡承接后续调度。该选项默认关闭，保留原有的手动验收流程（[#128](https://github.com/cloader/dsh-taskboard/pull/128)）。感谢 [@qiyeren](https://github.com/qiyeren) 的贡献。
+- **避免重复执行**。开启上述设置后，成功的手动补跑会覆盖已排队和截至本轮结束时已到期的轮次，从下一个定时时间继续。补跑失败或被停止时，保留排队中的轮次。
+- **保留人工操作**。执行期间取消、验收、归档、退回待办或由其他会话重新认领的任务，原会话成功结束时会保留最新状态和归属。Agent 的交接提示也会根据触发方式和看板设置说明下一步操作。
+
+**English**
+
+- **Manual catch-up runs for periodic tasks**. Enable **Apply the periodic completion policy to manual runs** under **Scheduled execution** in board settings. After a successful manual run, the host either returns the card to todo or keeps it in review and schedules a new todo card. The option is off by default, preserving the existing review workflow ([#128](https://github.com/cloader/dsh-taskboard/pull/128)). Thanks to [@qiyeren](https://github.com/qiyeren) for the contribution.
+- **Prevent duplicate runs**. With the option enabled, a successful manual run covers queued runs and all windows due by the time it finishes. Scheduling resumes at the next cron time. Failed or stopped runs leave queued work intact.
+- **Respect task changes**. If a task is canceled, accepted, archived, returned to todo or claimed by another session during a run, the original session preserves its new state and owner when it finishes successfully. Agent handoff instructions now reflect the trigger and board setting.
+
 ### 0.10.6 — 2026-12-18
 
 - **归档会话时同步归档任务**：在 DSH 中归档会话或批量归档工作区会话时，当前关联该会话且处于待验收、已完成或已取消的任务自动归档。待验收任务视为验收通过，已取消任务不计为验收；已验收的归档任务满足依赖并计入完成统计。待规划、待办和进行中任务保持原状态，恢复会话不会恢复任务（[#125](https://github.com/cloader/dsh-taskboard/pull/125)）。感谢 [@cxymrzero](https://github.com/cxymrzero) 的贡献。

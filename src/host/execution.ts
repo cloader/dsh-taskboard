@@ -15,11 +15,13 @@ import {
   branchNameModeOf,
   branchNamePrefixOf,
   buildBranchName,
+  DEFAULT_PERIODIC_COMPLETION,
   DEFAULT_PERMISSION,
   effectiveIsolation,
   DEFAULT_MAX_CONCURRENT,
   effectivePrompt,
   isSpentOneShot,
+  manualRunsFollowPeriodicCompletionOf,
   newCommentId,
   newExecutionId,
   nextCronTime,
@@ -27,7 +29,9 @@ import {
   parseCron,
   spawnNextCycle,
   taskSessionId,
+  type BoardSettings,
   type ExecutionRecord,
+  type PeriodicCompletion,
   type ExecutionRepoEvidence,
   type IsolationMode,
   type PermissionMode,
@@ -55,6 +59,15 @@ declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'dsh-taskboard': { kind: 'dsh-taskboard' }
   }
+}
+
+/** Keep the agent's handoff instructions and host settlement on the same policy. */
+function periodicCompletionFor(task: TaskRecord, trigger: ExecutionRecord['trigger'], settings?: BoardSettings): PeriodicCompletion | undefined {
+  if (task.execution.cron === undefined) return undefined
+  if (trigger === 'scheduled' || (trigger === 'manual' && manualRunsFollowPeriodicCompletionOf(settings))) {
+    return task.execution.periodicCompletion ?? DEFAULT_PERIODIC_COMPLETION
+  }
+  return undefined
 }
 
 /** Why a scheduled conversation could not be continued. */
@@ -562,7 +575,8 @@ export class ExecutionService {
     }
 
     const executionId = newExecutionId()
-    let sessionId = this.deps.mintSessionId?.() ?? `session-taskboard-${crypto.randomUUID()}`
+    const initialClaim = this.deps.mintSessionId?.() ?? `session-taskboard-${crypto.randomUUID()}`
+    let sessionId = initialClaim
 
     // 0. Resolve code isolation (plan §3.2): explicit 'none' → zero git calls;
     //    'worktree' (also the omitted default) → prepare below, degrading to
@@ -647,7 +661,7 @@ export class ExecutionService {
       target.status = 'in_progress'
       target.updatedAt = this.deps.now()
       target.updatedBy = { kind: 'system' }
-      target.claimedBy = sessionId
+      target.claimedBy = initialClaim
       target.claimedAt = this.deps.now()
       return [target]
     })
@@ -841,7 +855,8 @@ export class ExecutionService {
         target.execution.autoReuseSessionId = sessionId
         target.execution.autoReuseSessionKey = sessionReuseKey
       }
-      target.claimedBy = sessionId
+      // Session creation may have yielded to a move or a new claim.
+      if (target.status === 'in_progress' && target.claimedBy === initialClaim) target.claimedBy = sessionId
       return [target]
     })
 
@@ -870,10 +885,13 @@ export class ExecutionService {
     //    and ALL pending comments go in as ONE merged user message (never N
     //    bubbles; lone comment stays verbatim) — user decision 2026-10-23.
     const commentWake = trigger === 'comment' && (options?.comments?.length ?? 0) > 0
+    const framing = commentWake
+      ? this.commentFraming(task, prepared, isolationNote)
+      : this.pluginFraming(task, periodicCompletionFor(task, trigger, settings), prepared, isolationNote)
     handle.agent.inject({
       id: this.deps.mintMessageId?.() ?? MessageId(`msg-taskboard-${crypto.randomUUID()}`),
       role: 'user' as const,
-      content: [{ type: 'text' as const, text: (commentWake ? this.commentFraming(task, prepared, isolationNote) : this.pluginFraming(task, prepared, isolationNote)) + (reuseFallbackNote !== undefined ? `\n⚠ ${reuseFallbackNote}` : '') }],
+      content: [{ type: 'text' as const, text: framing + (reuseFallbackNote !== undefined ? `\n⚠ ${reuseFallbackNote}` : '') }],
       source: { kind: 'dsh-taskboard' as const },
     })
     if (commentWake) {
@@ -973,39 +991,45 @@ export class ExecutionService {
             }
             return [t]
           }
-          if (t.status === 'in_progress' && t.claimedBy === sessionId) {
+          // Record success even if a move or reassignment superseded this run.
+          // An agent may already have handed off to review and released its claim.
+          if (t.status === 'in_progress') {
+            if (t.claimedBy !== sessionId) return [t]
             delete t.claimedBy
             delete t.claimedAt
-          }
-          const periodicCompletion = execution.trigger === 'scheduled' && t.execution.cron !== undefined
-            ? t.execution.periodicCompletion ?? 'spawn'
-            : undefined
-          // These policies are host-owned: an agent may follow the ordinary
-          // hand-off protocol and already have moved the card to in_review,
-          // but that must never suppress the selected periodic continuation.
-          if (periodicCompletion === 'rearm') {
-            t.status = 'todo'
-            t.updatedAt = now
-            t.updatedBy = { kind: 'system' }
-            t.comments.push({
-              id: newCommentId(),
-              body: normalizeBody('[系统] 定期任务本轮执行完成，已按设置自动回到待办，等待下一次触发。'),
-              systemKey: 'sys.periodicRearmed',
-              threadId: sessionId,
-              version: 1,
-              createdAt: now,
-            })
+          } else if (t.status !== 'in_review') {
             return [t]
           }
-          if (periodicCompletion === 'spawn') {
-            const match = parseCron(t.execution.cron!)
-            const next = match === null ? undefined : nextCronTime(match, now) ?? undefined
-            t.status = 'in_review'
-            t.updatedAt = now
-            t.updatedBy = { kind: 'system' }
-            if (next !== undefined) {
+          const periodicCompletion = periodicCompletionFor(t, execution.trigger, ledger.settings)
+          const cron = t.execution.cron
+          if (periodicCompletion !== undefined && cron !== undefined) {
+            const manual = execution.trigger === 'manual'
+            // A successful catch-up covers windows through the end of the run.
+            // Scheduled rearm keeps the scheduler's own advancement unchanged.
+            if (periodicCompletion === 'spawn' || (manual && (t.execution.nextRunAt ?? 0) <= now)) {
+              const match = parseCron(cron)
+              const next = match === null ? null : nextCronTime(match, now)
+              if (next === null) {
+                t.execution = { mode: 'claim' }
+                t.status = 'in_review'
+                t.updatedAt = now
+                t.updatedBy = { kind: 'system' }
+                t.comments.push({
+                  id: newCommentId(),
+                  body: normalizeBody('[系统] 定期表达式已无未来触发时间，本轮结束后定时停用；如需继续请重新设置。'),
+                  systemKey: 'sys.cronDead', systemParams: { cron },
+                  threadId: sessionId, version: 1, createdAt: now,
+                })
+                return [t]
+              }
+              t.execution.nextRunAt = next
+            }
+            if (periodicCompletion === 'spawn') {
               const successor = spawnNextCycle(t, executionId, now)
               t.execution = { mode: 'claim' }
+              t.status = 'in_review'
+              t.updatedAt = now
+              t.updatedBy = { kind: 'system' }
               t.comments.push({
                 id: newCommentId(),
                 body: normalizeBody(`[系统] 定期任务本轮执行完毕，已按设置新建待办卡 ${successor.id} 承接下一轮，请审查本卡后验收。`),
@@ -1018,11 +1042,18 @@ export class ExecutionService {
               ledger.tasks.push(successor)
               return [t, successor]
             }
-            t.execution = { mode: 'claim' }
+            if (manual) {
+              delete t.execution.queuedRunAt
+              delete t.execution.queuedAt
+              delete t.execution.dispatchingRunAt
+            }
+            t.status = 'todo'
+            t.updatedAt = now
+            t.updatedBy = { kind: 'system' }
             t.comments.push({
               id: newCommentId(),
-              body: normalizeBody('[系统] 定期表达式已无未来触发时间，本轮结束后定时停用；如需继续请重新设置。'),
-              systemKey: 'sys.cronDead',
+              body: normalizeBody('[系统] 定期任务本轮执行完成，已按设置自动回到待办，等待下一次触发。'),
+              systemKey: 'sys.periodicRearmed',
               threadId: sessionId,
               version: 1,
               createdAt: now,
@@ -1046,40 +1077,6 @@ export class ExecutionService {
             t.status = 'in_review'
             t.updatedAt = now
             t.updatedBy = { kind: 'system' }
-            // Periodic scheduled success (定期执行): the finished card stays
-            // here for acceptance while a fresh todo card minted from it
-            // carries the cron onward. The cron is consumed either way so
-            // the in_review card can never refire.
-            if (execution.trigger === 'scheduled' && t.execution.cron !== undefined) {
-              const match = parseCron(t.execution.cron)
-              const next = match === null ? undefined : nextCronTime(match, now) ?? undefined
-              if (next !== undefined) {
-                const successor = spawnNextCycle(t, executionId, now)
-                t.execution = { mode: 'claim' }
-                t.comments.push({
-                  id: newCommentId(),
-                  body: normalizeBody(`[系统] 定期任务本轮执行完毕，定时已由新待办卡 ${successor.id} 承接，请审查本卡后验收。`),
-                  systemKey: 'sys.periodicHandoff',
-                  systemParams: { nextTaskId: successor.id },
-                  threadId: sessionId,
-                  version: 1,
-                  createdAt: now,
-                })
-                ledger.tasks.push(successor)
-                return [t, successor]
-              }
-              // Dead cron (no match within the scan window): consume it with
-              // a comment instead of letting the handoff die silently.
-              t.execution = { mode: 'claim' }
-              t.comments.push({
-                id: newCommentId(),
-                body: normalizeBody('[系统] 定期表达式已无未来触发时间，本轮结束后定时停用；如需继续请重新设置。'),
-                systemKey: 'sys.cronDead',
-                threadId: sessionId,
-                version: 1,
-                createdAt: now,
-              })
-            }
           }
           return [t]
         }
@@ -1367,13 +1364,11 @@ export class ExecutionService {
    * the user reviews at merge time); 续跑 and degraded runs each add their
    * own steering line (0.3.1).
    * @param task - the task.
+   * @param periodicCompletion - host policy for this trigger, if applicable.
    * @param prepared - the task mirror when this run is isolated.
    * @param degradeNote - why a worktree task degraded to the main directory.
    */
-  private pluginFraming(task: TaskRecord, prepared?: PreparedMirror, degradeNote?: string): string {
-    const periodicCompletion = task.execution.mode === 'scheduled' && task.execution.cron !== undefined
-      ? task.execution.periodicCompletion ?? 'spawn'
-      : undefined
+  private pluginFraming(task: TaskRecord, periodicCompletion: PeriodicCompletion | undefined, prepared?: PreparedMirror, degradeNote?: string): string {
     let text = `【任务看板】${task.title}（ID: ${task.id}）\n`
       + `本会话由任务看板执行服务启动，任务已置为进行中——无需认领；「已完成」仅限用户在界面操作（代码已限制，移了会被拒）。\n`
       + `完成后按序交接：\n`

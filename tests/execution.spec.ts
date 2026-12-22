@@ -477,6 +477,206 @@ describe('ExecutionService', () => {
     expect(successor!.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', periodicCompletion: 'spawn' })
   })
 
+  it('keeps a manual periodic rerun on the ordinary review path by default', async () => {
+    const store = await storeWith(task({ execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' } }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const result = await svc.run('t-run', 'manual')
+    if (!result.ok) throw new Error('run failed')
+    agents.idle(result.sessionId)
+    await waitFor(() => store.get('t-run')!.executions[0]!.outcome === 'succeeded')
+    const t = store.get('t-run')!
+    expect(t.status).toBe('in_review')
+    expect(t.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' })
+    expect(t.comments.some(c => c.systemKey === 'sys.periodicRearmed')).toBe(false)
+    expect(JSON.stringify(agents.injects)).toContain('taskboard_move')
+    svc.dispose()
+  })
+
+  it('re-arms a periodic task after a manual run when the board opt-in is enabled', async () => {
+    const store = await storeWith(task({ execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' } }))
+    await store.mutate('settings-updated', ledger => { ledger.settings = { manualRunsFollowPeriodicCompletion: true }; return [] })
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const result = await svc.run('t-run', 'manual')
+    if (!result.ok) throw new Error('run failed')
+    await store.mutate('task-moved', ledger => {
+      const t = ledger.tasks[0]!
+      t.status = 'in_review'
+      delete t.claimedBy
+      return [t]
+    })
+    agents.idle(result.sessionId)
+    await waitFor(() => store.get('t-run')!.executions[0]!.outcome === 'succeeded')
+    const t = store.get('t-run')!
+    expect(t.status).toBe('todo')
+    expect(t.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000, periodicCompletion: 'rearm' })
+    expect(t.comments.some(c => c.systemKey === 'sys.periodicRearmed')).toBe(true)
+    svc.dispose()
+  })
+
+  it('keeps the default successor-card policy for a manual periodic run when the board opt-in is enabled', async () => {
+    const store = await storeWith(task({ execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 2_000 } }))
+    await store.mutate('settings-updated', ledger => { ledger.settings = { manualRunsFollowPeriodicCompletion: true }; return [] })
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const result = await svc.run('t-run', 'manual')
+    if (!result.ok) throw new Error('run failed')
+    await store.mutate('task-moved', ledger => {
+      const t = ledger.tasks[0]!
+      t.status = 'in_review'
+      delete t.claimedBy
+      return [t]
+    })
+    agents.idle(result.sessionId)
+    await waitFor(() => store.snapshot().tasks.length === 2)
+    const [finished, successor] = store.snapshot().tasks
+    expect(finished!.status).toBe('in_review')
+    expect(finished!.execution).toEqual({ mode: 'claim' })
+    expect(successor).toMatchObject({ status: 'todo', spawnedFrom: 't-run' })
+    expect(successor!.execution).toMatchObject({ mode: 'scheduled', cron: '* * * * *', periodicCompletion: 'spawn' })
+    svc.dispose()
+  })
+
+  describe('periodic settlement', () => {
+    async function setup(policy: 'rearm' | 'spawn') {
+      const store = await storeWith(task({
+        isolation: 'none',
+        execution: { mode: 'scheduled', cron: '* * * * *', nextRunAt: 60_000, periodicCompletion: policy },
+      }))
+      await store.mutate('settings-updated', ledger => {
+        ledger.settings = { manualRunsFollowPeriodicCompletion: true }
+        return []
+      })
+      const agents = fakeAgents()
+      const events = fakeEvents()
+      const clock = { now: 59_000 }
+      const now = () => clock.now
+      const svc = new ExecutionService({ store, agents, workspaces, events, now })
+      const scheduler = new SchedulerService({ store, execution: svc, now })
+      async function settle() {
+        agents.idle()
+        await waitFor(() => store.get('t-run')!.executions[0]!.outcome === 'succeeded')
+      }
+      return { store, agents, events, clock, svc, scheduler, settle }
+    }
+
+    for (const policy of ['rearm', 'spawn'] as const) {
+      it.each(['canceled', 'done', 'todo', 'archived', 'in_progress'] as const)(
+        policy + ' respects a move or reassignment to %s before manual settlement', async status => {
+          const { store, svc, scheduler, settle } = await setup(policy)
+          expect((await svc.run('t-run', 'manual')).ok).toBe(true)
+          await store.mutate('task-moved', ledger => {
+            const t = ledger.tasks[0]!
+            t.status = status
+            t.updatedBy = { kind: 'user' }
+            delete t.claimedBy
+            delete t.claimedAt
+            if (status === 'in_progress') t.claimedBy = 'other-session'
+            return [t]
+          })
+          await settle()
+          expect(store.snapshot().tasks).toHaveLength(1)
+          const t = store.get('t-run')!
+          expect(t.status).toBe(status)
+          expect(t.claimedBy).toBe(status === 'in_progress' ? 'other-session' : undefined)
+          expect(t.execution.nextRunAt).toBe(60_000)
+          expect(t.comments).toEqual([])
+          scheduler.dispose()
+          svc.dispose()
+        },
+      )
+
+      it.each(['crossed', 'queued', 'reserved'] as const)(
+        policy + ' covers a %s window once and still dispatches the next window', async window => {
+          const { store, agents, clock, svc, scheduler, settle } = await setup(policy)
+          if (window !== 'crossed') {
+            clock.now = 60_000
+            await store.mutate('task-updated', ledger => {
+              const t = ledger.tasks[0]!
+              t.execution.nextRunAt = 120_000
+              t.execution.queuedAt = clock.now
+              if (window === 'queued') t.execution.queuedRunAt = clock.now
+              else t.execution.dispatchingRunAt = clock.now
+              return [t]
+            })
+          }
+          expect((await svc.run('t-run', 'manual')).ok).toBe(true)
+          expect(JSON.stringify(agents.injects)).toContain('无需改变状态')
+          clock.now = 61_000
+          await scheduler.tick()
+          await settle()
+          const next = store.snapshot().tasks.find(t => t.status === 'todo')!
+          expect(next.execution.nextRunAt).toBe(120_000)
+          expect(next.execution.queuedRunAt).toBeUndefined()
+          expect(next.execution.queuedAt).toBeUndefined()
+          expect(next.execution.dispatchingRunAt).toBeUndefined()
+          await scheduler.tick()
+          expect(agents.created).toHaveLength(1)
+          clock.now = 120_000
+          await scheduler.tick()
+          expect(agents.created).toHaveLength(2)
+          expect(store.get(next.id)!.execution.lastTriggeredAt).toBe(120_000)
+          scheduler.dispose()
+          svc.dispose()
+        },
+      )
+    }
+
+    it.each(['failed', 'cancelled'] as const)('keeps pending work when manual execution is %s', async outcome => {
+      const { store, events, svc, scheduler, clock } = await setup('rearm')
+      clock.now = 61_000
+      const queue = { queuedRunAt: 60_000, queuedAt: 60_000, nextRunAt: 120_000 }
+      await store.mutate('task-updated', ledger => {
+        Object.assign(ledger.tasks[0]!.execution, queue)
+        return [ledger.tasks[0]!]
+      })
+      const result = await svc.run('t-run', 'manual')
+      if (!result.ok) throw new Error(result.error)
+      if (outcome === 'cancelled') await svc.cancel('t-run')
+      else events.dispatch(result.sessionId, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'failed' } } } })
+      await waitFor(() => store.get('t-run')!.executions[0]!.outcome === outcome)
+      const t = store.get('t-run')!
+      expect(t.status).toBe('todo')
+      expect(t.execution).toMatchObject(queue)
+      expect(t.comments.some(c => c.systemKey === 'sys.periodicRearmed')).toBe(false)
+      scheduler.dispose()
+      svc.dispose()
+    })
+
+    it('respects a cancellation during scheduled execution', async () => {
+      const { store, svc, scheduler, clock, settle } = await setup('spawn')
+      clock.now = 60_000
+      await scheduler.tick()
+      await store.mutate('task-moved', ledger => {
+        const t = ledger.tasks[0]!
+        t.status = 'canceled'
+        delete t.claimedBy
+        delete t.claimedAt
+        return [t]
+      })
+      await settle()
+      expect(store.snapshot().tasks).toHaveLength(1)
+      expect(store.get('t-run')!.status).toBe('canceled')
+      scheduler.dispose()
+      svc.dispose()
+    })
+
+    it('leaves a comment wake in review even when manual runs follow the policy', async () => {
+      const { store, svc, scheduler, settle } = await setup('spawn')
+      await store.mutate('task-moved', ledger => {
+        ledger.tasks[0]!.status = 'in_review'
+        return [ledger.tasks[0]!]
+      })
+      expect((await svc.run('t-run', 'comment')).ok).toBe(true)
+      await settle()
+      expect(store.snapshot().tasks).toHaveLength(1)
+      expect(store.get('t-run')!).toMatchObject({ status: 'in_review', execution: { nextRunAt: 60_000 } })
+      scheduler.dispose()
+      svc.dispose()
+    })
+  })
+
   it('passes pinned model and reasoningEffort to agents.create', async () => {
     const store = await storeWith(task({
       model: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' },

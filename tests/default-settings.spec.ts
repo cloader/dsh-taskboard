@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BoardController } from '../src/client/controller.ts'
 import { SettingsModal } from '../src/client/board/SettingsModal.tsx'
 import { TaskFormModal, saveLastModel } from '../src/client/board/TaskFormModal.tsx'
-import type { BoardSettings, TaskRecord } from '../src/shared/protocol.ts'
+import { asBoardSettings, manualRunsFollowPeriodicCompletionOf, type BoardSettings, type TaskRecord } from '../src/shared/protocol.ts'
 import type { CreateTaskBody, UpdateSettingsBody, UpdateTaskBody } from '../src/shared/api.ts'
 import { waitFor } from './wait-for.ts'
 import { disposeI18n, initI18n, localeStore } from '../src/client/i18n/runtime.ts'
@@ -226,5 +226,32 @@ describe('board model, effort and preset defaults', () => {
     button('保存设置').click()
     await waitFor(() => saved.length === 1)
     expect(saved[0]).toMatchObject({ completedDisplayLimit: 120 })
+  })
+})
+
+describe('manual periodic completion opt-in', () => {
+  it('sanitizes the boolean setting and defaults to false', () => {
+    expect(manualRunsFollowPeriodicCompletionOf(undefined)).toBe(false)
+    expect(manualRunsFollowPeriodicCompletionOf({})).toBe(false)
+    expect(asBoardSettings({ manualRunsFollowPeriodicCompletion: true }).manualRunsFollowPeriodicCompletion).toBe(true)
+    expect(asBoardSettings({ manualRunsFollowPeriodicCompletion: false }).manualRunsFollowPeriodicCompletion).toBe(false)
+    expect(() => asBoardSettings({ manualRunsFollowPeriodicCompletion: 'yes' })).toThrow('manualRunsFollowPeriodicCompletion must be a boolean')
+  })
+
+  it('stages and saves the manual periodic completion opt-in from board settings', async () => {
+    const view = await setup()
+    const { root, controller, host, button, saved } = view
+    root.render(React.createElement(SettingsModal, { controller }))
+    await waitFor(() => view.field('默认模型').options.length === 3)
+    const label = Array.from(host.querySelectorAll('label')).find(el => el.textContent?.includes('手动执行周期任务后沿用完成策略'))
+    expect(label).toBeTruthy()
+    const checkbox = label!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.checked).toBe(false)
+    expect(button('保存设置').disabled).toBe(true)
+    checkbox.click()
+    await waitFor(() => !button('保存设置').disabled)
+    button('保存设置').click()
+    await waitFor(() => saved.length === 1)
+    expect(saved[0]).toMatchObject({ manualRunsFollowPeriodicCompletion: true })
   })
 })
