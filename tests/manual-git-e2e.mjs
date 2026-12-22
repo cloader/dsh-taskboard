@@ -23,8 +23,11 @@ try {
   // --- scratch repo ---------------------------------------------------------
   await writeFile(join(root, 'base.txt'), 'base\n')
   await run('init', '-b', 'main')
+  // The worktrees and git.merge() also need an identity on clean CI runners.
+  await run('config', '--local', 'user.email', 't@t')
+  await run('config', '--local', 'user.name', 't')
   await run('add', '.')
-  await run('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'base')
+  await run('commit', '-m', 'base')
   assert.equal(await git.detect(root), true)
 
   // --- prepare a fresh worktree (new branch) --------------------------------
@@ -41,7 +44,7 @@ try {
   // --- "agent work": commit inside the worktree -----------------------------
   await writeFile(join(wt, 'fix.txt'), 'fixed\n')
   await runIn(wt, 'add', '.')
-  await runIn(wt, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'fix: the login layout')
+  await runIn(wt, 'commit', '-m', 'fix: the login layout')
 
   // --- collect: one commit, no dirty files ----------------------------------
   const facts = await git.collect(wt, info.baseCommit)
@@ -76,7 +79,7 @@ try {
   // --- 续跑 (reuse mode, 0.3.1): commits + dirty state survive ---------------
   await writeFile(join(wt, 'kept.txt'), 'kept\n')
   await runIn(wt, 'add', '.')
-  await runIn(wt, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'reuse: committed work')
+  await runIn(wt, 'commit', '-m', 'reuse: committed work')
   await writeFile(join(wt, 'wip.txt'), 'wip\n')
   const info3 = await git.prepareWorktree(root, wt, branch, 'reuse')
   assert.ok(info3 !== undefined)

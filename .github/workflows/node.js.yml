@@ -30,3 +30,4 @@ jobs:
     - run: npm run typecheck
     - run: npm run build --if-present
     - run: npm test
+    - run: node tests/manual-git-e2e.mjs
