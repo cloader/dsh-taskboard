@@ -13,10 +13,10 @@ import { defineConfig } from 'tsdown'
  */
 export default defineConfig([
   {
-    entry: ['src/index.ts'],
+    // The manual Git E2E imports helpers that the plugin itself doesn't use.
+    entry: ['src/index.ts', 'src/host/git.ts'],
     format: 'esm',
     outDir: 'lib',
-    outFile: 'index.js',
     clean: false,
     sourcemap: true,
     external: [/^@deepseek-ai\//, /^schemastery$/],
