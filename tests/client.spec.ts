@@ -495,6 +495,7 @@ describe('client half', () => {
       scheduleMissedAfterMinutes: 5,
       queueMaxAgeMinutes: 0,
       dispatchIntervalMs: 1_000,
+      manualRunsFollowPeriodicCompletion: false,
       completedDisplayLimit: 50,
       allowClaimFromLinkedRoots: false,
       dependenciesEnabled: false,

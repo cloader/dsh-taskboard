@@ -332,6 +332,12 @@ export type BoardSettings = {
   queueMaxAgeMinutes?: number
   /** Minimum delay between scheduled session starts; zero explicitly disables throttling. */
   dispatchIntervalMs?: number
+  /**
+   * When true, a successful MANUAL execution of a periodic cron task also applies
+   * that task's {@link ExecutionConfig.periodicCompletion} policy (rearm/spawn).
+   * Default false: manual runs keep the ordinary review settlement.
+   */
+  manualRunsFollowPeriodicCompletion?: boolean
   /** Maximum number of completed (done) tasks displayed on the board (default: 50). */
   completedDisplayLimit?: number
   /**
@@ -421,6 +427,12 @@ export function asBoardSettings(raw: unknown): BoardSettings {
       throw new Error('allowClaimFromLinkedRoots must be a boolean')
     }
     out.allowClaimFromLinkedRoots = e.allowClaimFromLinkedRoots
+  }
+  if (e.manualRunsFollowPeriodicCompletion !== undefined) {
+    if (typeof e.manualRunsFollowPeriodicCompletion !== 'boolean') {
+      throw new Error('manualRunsFollowPeriodicCompletion must be a boolean')
+    }
+    out.manualRunsFollowPeriodicCompletion = e.manualRunsFollowPeriodicCompletion
   }
   if (e.defaultPermission !== undefined) {
     out.defaultPermission = asPermission(e.defaultPermission)
@@ -569,6 +581,11 @@ export function queueMaxAgeMinutesOf(settings?: BoardSettings): number {
 /** Effective minimum spacing between scheduled session starts. */
 export function dispatchIntervalMsOf(settings?: BoardSettings): number {
   return settings?.dispatchIntervalMs ?? DEFAULT_DISPATCH_INTERVAL_MS
+}
+
+/** Whether successful manual runs of periodic tasks also apply periodicCompletion (default false). */
+export function manualRunsFollowPeriodicCompletionOf(settings?: BoardSettings): boolean {
+  return settings?.manualRunsFollowPeriodicCompletion ?? false
 }
 
 /** Effective completed tasks display limit (board setting → factory default 50). */
