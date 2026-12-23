@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+### 0.10.8 — 2026-12-23
+
+- **看板状态轻量化**：看板通过 `/state?view=board` 加载轻量卡片，打开详情时才获取正文、提示词、留言、完整执行记录及验收证据。保留卡片统计、依赖、会话跳转、归档验收标记与完整 JSON/CSV 导出。原有 `/state` 全量接口和持久化格式不变（[#131](https://github.com/cloader/dsh-taskboard/issues/131)）。
+- **大台账加载与详情刷新**：采用 496 条合成任务，在 DSH 0.3.0-rc.3 真实宿主上，中等与重载响应体从 5.17 MB / 42.20 MB 降至约 0.20 MB（分别减少 96.1% / 99.5%）。3 Mbps 限速下均能加载看板；详情支持失败重试和 SSE 刷新，避免切换卡片后迟到的请求覆盖当前详情。10 秒超时与完整导出不变。
+
+**English**
+
+- **Lightweight board state**: the board loads compact cards using `/state?view=board` and fetches full task details on demand. Counts, dependencies, session navigation, archived acceptance, and complete JSON/CSV export remain intact. The original full-state API and durable format are unchanged ([#131](https://github.com/cloader/dsh-taskboard/issues/131)).
+- **Large-ledger loading and detail refresh**: in real-host tests with DSH 0.3.0-rc.3 and 496 synthetic tasks, medium/heavy responses fell from 5.17 MB / 42.20 MB to about 0.20 MB (96.1% / 99.5% smaller). Both loaded at a throttled 3 Mbps. Details support retry and SSE refresh, with late responses ignored on card switches. The 10-second timeout and complete exports are unchanged.
+
 ### 0.10.7 — 2026-12-22
 
 - **手动补跑周期任务**。在「看板设置 → 定时调度」中开启「手动执行周期任务后沿用完成策略」，手动执行成功后，原卡会按设置移回待办，或留在待验收并新建一张待办卡承接后续调度。该选项默认关闭，保留原有的手动验收流程（[#128](https://github.com/cloader/dsh-taskboard/pull/128)）。感谢 [@qiyeren](https://github.com/qiyeren) 的贡献。

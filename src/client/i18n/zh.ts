@@ -128,6 +128,7 @@ export const zh = {
   // ── shared vocabulary ──────────────────────────────────────────────
   'shared.close': '关闭',
   'shared.cancel': '取消',
+  'shared.retry': '重试',
   'shared.loading': '读取中…',
   'shared.blocked': '受阻',
   'shared.permission': '权限',

@@ -12,8 +12,9 @@
  * @module dsh-taskboard/client/board/TaskCard
  */
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { toBoardCard, type BoardTask } from '../../shared/board-card.ts'
 import type { BoardController } from '../controller.ts'
-import { isArchivedAccepted, taskSessionId, type TaskRecord } from '../../shared/protocol.ts'
+import { isArchivedAccepted, taskSessionId } from '../../shared/protocol.ts'
 import { checkNeedsHuman, fmtTime, isStaleClaim, shortId } from './format.ts'
 import { OUTCOME_KEYS, URGENCY_KEYS } from './labels.ts'
 import { useT } from '../i18n/runtime.ts'
@@ -30,7 +31,7 @@ export const DRAG_TYPE = 'application/x-dsh-atb-task'
  * pane can never drift apart again (they had two copies, and the detail pane's
  * copy had lost the originating-conversation fallback).
  */
-export const resolveTaskSessionId = taskSessionId
+export const resolveTaskSessionId = (task: BoardTask) => 'card' in task ? task.sessionId : taskSessionId(task)
 
 /**
  * The card view.
@@ -40,19 +41,18 @@ export const resolveTaskSessionId = taskSessionId
  * @param now - current epoch ms (stale-claim highlight).
  * @param onAlert - show an alert message (replaces native alert).
  */
-export function TaskCard({ task, controller, draggable = false, now, onAlert }: { task: TaskRecord; controller: BoardController; draggable?: boolean; now?: number; onAlert?: (msg: string) => void }) {
+export function TaskCard({ task, controller, draggable = false, now, onAlert }: { task: BoardTask; controller: BoardController; draggable?: boolean; now?: number; onAlert?: (msg: string) => void }) {
   const t = useT()
   const ledger = controller.getSnapshot().ledger
   const waiting = dependenciesEnabled(ledger.settings) ? dependencyState(ledger.tasks, task).filter(d => !d.satisfied) : []
   const [rejectOpen, setRejectOpen] = useState(false)
   const [note, setNote] = useState('')
-  const last = task.executions.length > 0 ? task.executions[task.executions.length - 1] : undefined
-  const running = task.executions.find(ex => ex.outcome === 'running')
+  const card = toBoardCard(task)
+  const running = card.running
   const stale = now !== undefined && isStaleClaim(task, now)
   const reviewing = task.status === 'in_review' && task.trashedAt === undefined
   const needsHuman = checkNeedsHuman(task, t)
-  const latestReport = last?.report
-  const latestWithGit = last
+  const latestReport = card.report
   const targetSessionId = resolveTaskSessionId(task)
   const sessionTitle = controller.getSessionTitle(targetSessionId)
   const { jumpToSession, restoreDialog } = useSessionJump(controller, t, onAlert ?? (message => window.alert(message)))
@@ -117,7 +117,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
       draggable={draggable && !rejectOpen}
       onDragStart={(e) => {
         // Block drag if a session is still executing this task
-        if (running !== undefined) {
+        if (running) {
           e.preventDefault()
           const msg = t('card.drag.running', { title: task.title })
           if (onAlert !== undefined) onAlert(msg)
@@ -144,21 +144,21 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
         {needsHuman.needs && <span className="dsh-atb-badge" data-kind="needs-human" style={{ marginRight: 6, verticalAlign: 'middle' }}>🙋 {needsHuman.reason ?? t('card.badge.needsHuman')}</span>}
         {task.title}
       </div>
-      {task.external && <small>{task.external.providerName ?? task.external.provider} · {externalTypeLabel(task.external.item.type, t)} #{task.external.item.id}{task.external.conflicts.length > 0 ? ' ⚠' : ''}</small>}
-      {!task.external && task.jira?.key && <small>Jira · {task.jira.key}</small>}
-      {task.jiraAcceptance && <small title={t('jira.acceptancePending')}>Jira ⚠</small>}
+      {card.external && <small>{card.external.providerName ?? card.external.provider} · {externalTypeLabel(card.external.item.type, t)} #{card.external.item.id}{card.external.hasConflicts ? ' ⚠' : ''}</small>}
+      {!card.external && card.jiraKey && <small>Jira · {card.jiraKey}</small>}
+      {card.jiraAcceptancePending && <small title={t('jira.acceptancePending')}>Jira ⚠</small>}
       
       {(task.status === 'in_review' || task.status === 'done') && (
         <div className="dsh-atb-card-deliverable">
           <div className="dsh-atb-card-deliv-row">
-            <span className="dsh-atb-card-deliv-tag">📄 {t(latestReport?.changedFiles.length ? 'card.deliv.reportFiles' : 'card.deliv.gitFiles')}:</span>
-            {latestReport?.changedFiles && latestReport.changedFiles.length > 0 ? (
-              <span className="dsh-atb-card-deliv-val" title={latestReport.changedFiles.join('\n')}>
-                {latestReport.changedFiles.length} {t('card.deliv.filesUnit')} ({latestReport.changedFiles[0]?.split(/[\\/]/).pop()}{latestReport.changedFiles.length > 1 ? ` +${latestReport.changedFiles.length - 1}` : ''})
-              </span>
-            ) : latestWithGit?.changedFiles ? (
+            <span className="dsh-atb-card-deliv-tag">📄 {t(latestReport?.fileCount ? 'card.deliv.reportFiles' : 'card.deliv.gitFiles')}:</span>
+            {latestReport && latestReport.fileCount > 0 ? (
               <span className="dsh-atb-card-deliv-val">
-                {latestWithGit.changedFiles} {t('card.deliv.gitFilesChanged')}
+                {latestReport.fileCount} {t('card.deliv.filesUnit')} ({latestReport.firstFile}{latestReport.fileCount > 1 ? ` +${latestReport.fileCount - 1}` : ''})
+              </span>
+            ) : card.gitFileCount ? (
+              <span className="dsh-atb-card-deliv-val">
+                {card.gitFileCount} {t('card.deliv.gitFilesChanged')}
               </span>
             ) : (
               <span className="dsh-atb-card-deliv-val">{t('card.deliv.noFilesRecorded')}</span>
@@ -166,16 +166,16 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
           </div>
           <div className="dsh-atb-card-deliv-row">
             <span className="dsh-atb-card-deliv-tag">☑ {t('card.deliv.acceptance')}:</span>
-            {task.checklist && task.checklist.length > 0 ? (
-              <span className="dsh-atb-card-deliv-val" title={task.checklist.map(c => `${c.checked ? '✓' : '✗'} ${c.text}`).join('\n')}>
-                {t('card.deliv.checklistProgress', { done: task.checklist.filter(c => c.checked).length, total: task.checklist.length })}
-                {task.status === 'in_review' && task.checklist.some(c => !c.checked) && (
+            {card.checklist && card.checklist.total > 0 ? (
+              <span className="dsh-atb-card-deliv-val">
+                {t('card.deliv.checklistProgress', { done: card.checklist.done, total: card.checklist.total })}
+                {task.status === 'in_review' && card.checklist.done < card.checklist.total && (
                   <span className="dsh-atb-deliv-warn"> ({t('card.deliv.uncheckedWarn')})</span>
                 )}
               </span>
-            ) : latestReport?.checks && latestReport.checks.length > 0 ? (
-              <span className="dsh-atb-card-deliv-val" title={latestReport.checks.join('\n')}>
-                • {t('card.deliv.checksCount', { n: latestReport.checks.length })}
+            ) : latestReport && latestReport.checkCount > 0 ? (
+              <span className="dsh-atb-card-deliv-val">
+                • {t('card.deliv.checksCount', { n: latestReport.checkCount })}
               </span>
             ) : (
               <span className="dsh-atb-card-deliv-val dsh-atb-deliv-muted">
@@ -220,20 +220,20 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
             {t('card.badge.permFull')}
           </span>
         )}
-        {task.checklist !== undefined && task.checklist.length > 0 && (
+        {card.checklist !== undefined && card.checklist.total > 0 && (
           <span
             className="dsh-atb-badge"
-            data-kind={task.status === 'in_review' && task.checklist.some(i => !i.checked) ? 'blocked' : 'checklist'}
-            title={task.status === 'in_review' && task.checklist.some(i => !i.checked) ? t('card.badge.checklistReview') : t('card.badge.checklist')}
+            data-kind={task.status === 'in_review' && card.checklist.done < card.checklist.total ? 'blocked' : 'checklist'}
+            title={task.status === 'in_review' && card.checklist.done < card.checklist.total ? t('card.badge.checklistReview') : t('card.badge.checklist')}
           >
-            ☑ {task.checklist.filter(i => i.checked).length}/{task.checklist.length}
+            ☑ {card.checklist.done}/{card.checklist.total}
           </span>
         )}
         {task.status === 'done' && <span className="dsh-atb-badge" data-kind="done">{t('status.pill.done')}</span>}
         {isArchivedAccepted(task) && <span className="dsh-atb-badge" data-kind="done">{t('card.badge.accepted')}</span>}
-        {last !== undefined && (
-          <span className="dsh-atb-badge" data-kind={last.outcome === 'running' ? 'running' : last.outcome}>
-            {t(OUTCOME_KEYS[last.outcome] ?? last.outcome)}
+        {card.lastOutcome !== undefined && (
+          <span className="dsh-atb-badge" data-kind={card.lastOutcome === 'running' ? 'running' : card.lastOutcome}>
+            {t(OUTCOME_KEYS[card.lastOutcome] ?? card.lastOutcome)}
           </span>
         )}
         {targetSessionId !== undefined && (
@@ -253,7 +253,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
             💬 {t('card.session.badge', { id: shortId(targetSessionId) })}
           </span>
         )}
-        {task.comments.length > 0 && <span>💬 {task.comments.length}</span>}
+        {card.commentCount > 0 && <span>💬 {card.commentCount}</span>}
         {task.trashedAt !== undefined && <span className="dsh-atb-badge" data-kind="trashed">{t('card.badge.pendingPurge')}</span>}
         <span style={{ marginLeft: 'auto' }}>{fmtTime(task.updatedAt)}</span>
       </div>

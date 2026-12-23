@@ -30,6 +30,7 @@ import type {
   StorageMigrationResult,
   StorageStatus,
   StateResponse,
+  BoardStateResponse,
   TaskRecord,
   TaskTemplate,
   TemplatesResponse,
@@ -115,6 +116,7 @@ async function uploadImage(file: Blob): Promise<AttachmentUpload> {
 /** Route client face (the controller consumes this narrow surface). */
 export interface TaskboardClient {
   state(options?: { excludeDone?: boolean }): Promise<StateResponse>
+  boardState?(options?: { excludeDone?: boolean }): Promise<BoardStateResponse>
   workspaces(): Promise<WorkspaceView[]>
   projectSessions(workspaceId: string): Promise<{ sessions: ProjectSessionView[] }>
   create(body: CreateTaskBody): Promise<TaskSummary>
@@ -180,6 +182,7 @@ export function createClient(): TaskboardClient {
       const query = options?.excludeDone === true ? '?excludeDone=true' : ''
       return get<StateResponse>(`/dsh-taskboard/state${query}`)
     },
+    boardState: options => get<BoardStateResponse>(`/dsh-taskboard/state?view=board${options?.excludeDone === true ? '&excludeDone=true' : ''}`),
     workspaces: () => get<WorkspaceView[]>('/dsh-taskboard/workspaces'),
     projectSessions: workspaceId => get<{ sessions: ProjectSessionView[] }>(`/dsh-taskboard/project-sessions?workspaceId=${encodeURIComponent(workspaceId)}`),
     create: body => post('/dsh-taskboard/tasks', body),

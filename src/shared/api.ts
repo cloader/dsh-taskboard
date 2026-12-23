@@ -46,7 +46,10 @@ export type QueueSummary = {
   maxConcurrent: number
 }
 
-export type StateResponse = TaskLedger & { capabilities?: { archiveSessions: boolean }; queue?: QueueSummary; doneCount?: number }
+type StateMetadata = { capabilities?: { archiveSessions: boolean }; queue?: QueueSummary; doneCount?: number }
+export type StateResponse = TaskLedger & StateMetadata
+/** Opt-in lightweight state; the default state remains a full export. */
+export type BoardStateResponse = import('./board-card.ts').BoardLedger & StateMetadata
 
 /** Result of dropping every durable queue entry (board queue panel). */
 export type QueueClearResponse = { cleared: number }

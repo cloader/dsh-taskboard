@@ -151,6 +151,7 @@ const storeFace = {
   load: () => store.load(),
   assetReferences: () => store.assetReferences(),
   snapshot: () => store.snapshot(),
+  boardSnapshot: () => store.boardSnapshot(),
   get: (id: string) => store.get(id),
   subscribe: (fn: (change: LedgerChange) => void) => {
     const unsub = store.subscribe(fn)
@@ -352,6 +353,24 @@ describe('taskboard routes', () => {
     expect(body.value.queue).toEqual({ depth: 0, dispatching: 0, maxConcurrent: 0 })
   })
 
+  it('serves opt-in lightweight board state without changing export or detail', async () => {
+    const created = await post('/dsh-taskboard/tasks', { title: 'Large task', workspaceId: 'ws-a', urgency: 'normal', description: 'private detail', prompt: 'full execution prompt' })
+    const id = created.json.value.id
+    await post(`/dsh-taskboard/tasks/${id}/comment`, { body: 'detailed comment' })
+    const full = (await (await fetch(`${base}/dsh-taskboard/state`)).json()).value
+    const board = (await (await fetch(`${base}/dsh-taskboard/state?view=board`)).json()).value
+    expect(board.revision).toBe(full.revision)
+    expect(board.queue).toEqual(full.queue)
+    expect(board.tasks[0]).toMatchObject({ card: true, id, commentCount: 1 })
+    expect(board.tasks[0]).not.toHaveProperty('description')
+    expect(board.tasks[0]).not.toHaveProperty('comments')
+    expect(board.tasks[0]).not.toHaveProperty('executions')
+    const detail = (await (await fetch(`${base}/dsh-taskboard/tasks/${id}`)).json()).value
+    expect(detail).toEqual(full.tasks[0])
+    expect(detail.description).toBe('private detail')
+    expect(detail.comments[0].body).toBe('detailed comment')
+  })
+
   it('supports excludeDone parameter and reports doneCount', async () => {
     // 创建两个任务，一个处于 todo，一个流转至 done
     const createdTodo = await post('/dsh-taskboard/tasks', { title: 'Todo task', workspaceId: 'ws-a', urgency: 'normal' })
@@ -402,6 +421,10 @@ describe('taskboard routes', () => {
 
     const state = await (await fetch(`${base}/dsh-taskboard/state`)).json()
     expect(state.value.doneCount).toBe(1)
+    const board = await (await fetch(`${base}/dsh-taskboard/state?view=board&excludeDone=true`)).json()
+    expect(board.value.doneCount).toBe(1)
+    expect(board.value.tasks.find((t: any) => t.id === accepted).archivedAccepted).toBe(true)
+    expect(board.value.tasks.find((t: any) => t.id === canceled).archivedAccepted).toBe(false)
   })
 
   it('lists workspaces for the picker (with git availability)', async () => {

@@ -16,6 +16,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 - **Execution**: manual, one-shot scheduled, or host-side periodic cron runs (keep running when the browser closes); scheduled tasks can reuse an existing session in the selected project; periodic tasks can return to todo each round or keep a review record while creating the next todo card
 - **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); non-git projects fall back automatically
 - **Efficient acceptance**: DoD acceptance checklists (agent checks items off with evidence), structured execution reports (summary / changed files / checks / artifacts / risks), in-board diff viewer
+- **Lightweight large boards (0.10.8)**: load only the fields needed to display cards and fetch full task details on demand; live updates, dependencies, archived acceptance, and complete exports remain intact.
 - **Live board**: SSE real-time refresh, five-column flow, persisted filters & sorting, JSON import/export and task templates; ledger changes written by other processes through `TaskStore` sync without restarting DSH (0.10.4)
 - **External task sync**: ZenTao project/execution Bugs, Stories and Tasks, plus TAPD Bugs/Stories/Tasks, with assignee filtering, polling, project mapping and conflict protection. Jira also supports issue import and acceptance comments. Automatic issue creation and workflow transitions require additional backend mappings; see the [Jira integration guide](./docs/jira-integration.md).
 
@@ -260,6 +261,12 @@ ZenTao and TAPD credentials remain in the host-only plaintext `dsh-taskboard-ext
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.10.8
+
+- **Lightweight board state**: `/state?view=board` returns compact cards; descriptions, prompts, comments and full execution histories load on demand. The full-state API, JSON/CSV export and durable format are unchanged ([#131](https://github.com/cloader/dsh-taskboard/issues/131)).
+- **Large-ledger performance**: on a real DSH 0.3.0-rc.3 host with 496 synthetic tasks, medium/heavy payloads fell from 5.17 MB / 42.20 MB to about 0.20 MB (96.1% / 99.5% smaller). Both loaded at an artificially throttled 3 Mbps with the existing 10-second timeout.
+- **Detail refresh**: retry on failures, refresh on SSE changes and ignore late responses after switching cards; retain dependencies, archived acceptance counts and session navigation.
 
 ### 0.10.7
 

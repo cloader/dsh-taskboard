@@ -6,6 +6,7 @@
  *
  * @module dsh-taskboard/host/store
  */
+import { projectBoardCard, type BoardLedger } from '../shared/board-card.ts'
 import { watch as fsWatch, type FSWatcher } from 'node:fs'
 import { mkdir, open, readFile, readdir, rename, stat } from 'node:fs/promises'
 import { LedgerLockTimeoutError, withLedgerWriteLock } from './ledger-lock.ts'
@@ -282,6 +283,13 @@ export class TaskStore {
   snapshot(): TaskLedger {
     this.assertReadable()
     return deepFreeze(structuredClone(this.ledger))
+  }
+
+  /** Project before cloning: do not copy execution histories/comments for the board. */
+  boardSnapshot(): BoardLedger {
+    this.assertReadable()
+    const { schemaVersion, revision, settings, tasks } = this.ledger
+    return deepFreeze(structuredClone({ schemaVersion, revision, settings, tasks: tasks.map(projectBoardCard) }))
   }
 
   /** Find a task by id (frozen clone; internal state is never handed out). */

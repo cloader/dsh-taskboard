@@ -126,6 +126,7 @@ export const en: TaskboardDict = {
   // ── shared vocabulary ──────────────────────────────────────────────
   'shared.close': 'Close',
   'shared.cancel': 'Cancel',
+  'shared.retry': 'Retry',
   'shared.loading': 'Loading…',
   'shared.blocked': 'Blocked',
   'shared.permission': 'Permission',
