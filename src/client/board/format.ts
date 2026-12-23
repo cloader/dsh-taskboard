@@ -7,8 +7,8 @@
  *
  * @module dsh-taskboard/client/board/format
  */
-import { humanWaiting } from '../../shared/human-wait.ts'
-import type { BoardSettings, TaskRecord } from '../../shared/protocol.ts'
+import { boardHumanWaiting, toBoardCard, type BoardTask } from '../../shared/board-card.ts'
+import type { BoardSettings } from '../../shared/protocol.ts'
 
 /** Compact ID display, omitting the session prefix when present. */
 export function shortId(id: string | undefined): string {
@@ -50,17 +50,14 @@ export const STALE_CLAIM_MS = 30 * 60_000
  * for records created before execution activity was persisted; it is not used
  * when a real activity timestamp exists.
  */
-export function isStaleClaim(task: TaskRecord, now: number): boolean {
-  if (task.status !== 'in_progress') return false
-  const running = task.executions.filter(execution => execution.outcome === 'running')
-  if (running.length === 0) return false
-  const activity = Math.max(...running.map(execution => execution.lastActivityAt ?? task.claimedAt ?? -Infinity))
-  return Number.isFinite(activity) && now - activity > STALE_CLAIM_MS
+export function isStaleClaim(task: BoardTask, now: number): boolean {
+  const card = toBoardCard(task)
+  return card.status === 'in_progress' && card.running && card.lastActivityAt !== undefined && now - card.lastActivityAt > STALE_CLAIM_MS
 }
 
 /** Localize both explicit reasons and conservative automatic suggestions. */
-export function checkNeedsHuman(task: TaskRecord, t: import('../i18n/runtime.ts').Translate) {
-  const result = humanWaiting(task)
+export function checkNeedsHuman(task: BoardTask, t: import('../i18n/runtime.ts').Translate) {
+  const result = boardHumanWaiting(task)
   const reason = result.reason ?? (result.reasonKey ? t(result.reasonKey) : undefined)
   return { ...result, reason: result.source === 'inferred' ? t('human.suspected', { reason: reason ?? '' }) : reason }
 }

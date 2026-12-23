@@ -1397,7 +1397,8 @@ export function syncClaim(task: TaskRecord, to: TaskStatus, now: number, holder?
 const ARCHIVED_ACCEPTED_SYSTEM_KEY = 'sys.acceptedArchive'
 
 /** Whether a task is an archived task that was accepted when archived. */
-export function isArchivedAccepted(task: Pick<TaskRecord, 'status' | 'comments'>): boolean {
+export function isArchivedAccepted(task: Pick<TaskRecord, 'status' | 'comments'> | { status: TaskStatus; archivedAccepted: boolean }): boolean {
+  if ('archivedAccepted' in task) return task.status === 'archived' && task.archivedAccepted
   return task.status === 'archived'
     && task.comments.some(comment => comment.systemKey === ARCHIVED_ACCEPTED_SYSTEM_KEY)
 }

@@ -6,7 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { BoardController, ControllerState } from '../controller.ts'
-import type { TaskRecord, TaskStatus, Urgency } from '../../shared/protocol.ts'
+import type { TaskStatus, Urgency } from '../../shared/protocol.ts'
 import { MAIN_STATUSES, canTransition, completedDisplayLimitOf } from '../../shared/protocol.ts'
 import { PLUGIN_VERSION } from '../../shared/version.ts'
 import { COLUMN_KEYS, URGENCY_KEYS } from './labels.ts'
@@ -14,7 +14,7 @@ import { useT } from '../i18n/runtime.ts'
 import { localizeBuiltinName, localizeBuiltinTask } from '../i18n/templates.ts'
 import { categoryLabel, groupTemplatesByCategory } from '../template-categories.ts'
 import { fmtTime, isStaleClaim } from './format.ts'
-import { humanWaiting } from '../../shared/human-wait.ts'
+import { boardHumanWaiting, type BoardTask } from '../../shared/board-card.ts'
 import { DRAG_TYPE, TaskCard } from './TaskCard.tsx'
 import { TaskDetail } from './TaskDetail.tsx'
 import { TaskFormModal } from './TaskFormModal.tsx'
@@ -27,7 +27,7 @@ import { useAlert } from './AlertModal.tsx'
 const URGENCY_RANK: Record<Urgency, number> = { urgent: 0, normal: 1, relaxed: 2 }
 
 /** Apply the active filters + search + sort to a task list. */
-export function filterTasks(state: ControllerState, tasks: TaskRecord[]): TaskRecord[] {
+export function filterTasks(state: ControllerState, tasks: BoardTask[]): BoardTask[] {
   const q = state.search.trim().toLowerCase()
   const filtered = tasks.filter(t =>
     (state.filters.workspaceId === undefined || t.workspaceId === state.filters.workspaceId)
@@ -43,14 +43,14 @@ export function filterTasks(state: ControllerState, tasks: TaskRecord[]): TaskRe
 }
 
 /** Sort completed tasks newest-first by update/settle time (fallback to created time, then id). */
-export function sortDoneTasks(tasks: TaskRecord[]): TaskRecord[] {
+export function sortDoneTasks(tasks: BoardTask[]): BoardTask[] {
   return [...tasks].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id.localeCompare(a.id))
 }
 
 export interface WorkspaceTaskGroup {
   workspaceId: string | undefined
   workspaceName: string
-  tasks: TaskRecord[]
+  tasks: BoardTask[]
 }
 
 /** Resolve display name for a workspace. */
@@ -74,7 +74,7 @@ export type GroupSortOrder = 'name' | 'latestTask' | 'updated' | 'created' | 'ur
 
 /** Group a list of tasks by workspace and sort the groups according to the given order. */
 export function groupAndSortTasksByWorkspace(
-  tasks: TaskRecord[],
+  tasks: BoardTask[],
   workspaces: Array<{ id: string; title?: string; path?: string }>,
   unassignedLabel: string,
   sortOrder: GroupSortOrder = 'name',
@@ -167,14 +167,14 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
   }, [])
   const [onlyNeedsHuman, setOnlyNeedsHuman] = useState(false)
   const allLive = filterTasks(state, state.ledger.tasks.filter(t => t.trashedAt === undefined))
-  const needsHumanCount = allLive.filter(task => humanWaiting(task).needs).length
-  const live = onlyNeedsHuman ? allLive.filter(task => humanWaiting(task).needs) : allLive
-  const selected = state.selectedId === undefined ? undefined : state.ledger.tasks.find(t => t.id === state.selectedId)
+  const needsHumanCount = allLive.filter(task => boardHumanWaiting(task).needs).length
+  const live = onlyNeedsHuman ? allLive.filter(task => boardHumanWaiting(task).needs) : allLive
+  const selected = state.selectedTask
   const detailPanelRef = useRef<HTMLDivElement>(null)
 
   // Click-outside-to-dismiss: clicking outside the detail panel deselects the task.
   useEffect(() => {
-    if (selected === undefined) return
+    if (state.selectedId === undefined) return
 
     const onPointerDown = (e: PointerEvent | MouseEvent): void => {
       const panel = detailPanelRef.current
@@ -199,7 +199,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [selected, controller])
+  }, [state.selectedId, controller])
   const { alert: showAlert, el: alertEl } = useAlert()
   // + 新建任务 ▼ dropdown: blank / templates / manage.
   const [newMenuOpen, setNewMenuOpen] = useState(false)
@@ -616,18 +616,19 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
           </div>
         )}
 
-      {selected !== undefined && (
+      {state.selectedId !== undefined && (
         <div ref={detailPanelRef} className="dsh-atb-detailpanel">
           {/* key: remount per task — without it, confirm states and comment
               drafts leak across task switches (review P0). */}
-          <TaskDetail key={selected.id} task={selected} controller={controller} now={now} />
+          {state.detailError && <div className="dsh-atb-error">{state.detailError} <button type="button" onClick={() => controller.select(state.selectedId)}>{t('shared.retry')}</button></div>}
+          {selected !== undefined ? <TaskDetail key={selected.id} task={selected} controller={controller} now={now} /> : !state.detailError && <div>{t('shared.loading')}</div>}
         </div>
       )}
 
-      {state.composerOpen && (
+      {state.composerOpen && (state.editingId === undefined || state.editingTask !== undefined) && (
         <TaskFormModal
           controller={controller}
-          task={state.editingId === undefined ? undefined : state.ledger.tasks.find(t => t.id === state.editingId)}
+          task={state.editingTask}
         />
       )}
 
@@ -769,7 +770,7 @@ function DiagnosticsPanel({ controller }: { controller: BoardController }) {
 }
 
 /** Secondary tab: tasks grouped into canceled / archived / trashed columns. */
-function SecondaryTab({ controller, tasks }: { controller: BoardController; tasks: TaskRecord[] }) {
+function SecondaryTab({ controller, tasks }: { controller: BoardController; tasks: BoardTask[] }) {
   const t = useT()
   /** Which column is in card-selection mode ('none' = checkboxes hidden everywhere). */
   const [selecting, setSelecting] = useState<'none' | 'trashArchived' | 'purgeTrashed'>('none')
@@ -791,7 +792,7 @@ function SecondaryTab({ controller, tasks }: { controller: BoardController; task
   }
 
   /** Select-all toggle for one column: if everything is selected, clear the column; otherwise add all. */
-  const toggleAll = (rows: TaskRecord[]) => {
+  const toggleAll = (rows: BoardTask[]) => {
     setSelected(prev => {
       const allSelected = rows.length > 0 && rows.every(r => prev.has(r.id))
       const next = new Set(prev)
@@ -830,7 +831,7 @@ function SecondaryTab({ controller, tasks }: { controller: BoardController; task
     setSelected(new Set())
   }
 
-  const groups: { label: string; dot: string; rows: TaskRecord[]; action?: 'trashArchived' | 'purgeTrashed' }[] = [
+  const groups: { label: string; dot: string; rows: BoardTask[]; action?: 'trashArchived' | 'purgeTrashed' }[] = [
     { label: t('status.column.canceled'), dot: 'canceled', rows: canceled },
     { label: t('status.column.archived'), dot: 'archived', rows: archived, action: 'trashArchived' },
     { label: t('board.group.trashed'), dot: 'trashed', rows: trashed, action: 'purgeTrashed' },

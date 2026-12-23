@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { BoardController } from '../src/client/controller.ts'
+import { projectBoardCard } from '../src/shared/board-card.ts'
 import type { StateResponse } from '../src/shared/api.ts'
 import type { TaskRecord } from '../src/shared/protocol.ts'
 
@@ -18,7 +19,8 @@ function fixture() {
     settings: { completedDisplayLimit: 10 }, doneCount: 1 }
   const state = vi.fn(async (options?: { excludeDone?: boolean }) => structuredClone({ ...ledger,
     tasks: options?.excludeDone ? ledger.tasks.filter(t => t.status !== 'done') : ledger.tasks }))
-  const controller = new BoardController({ state, workspaces: async () => [] } as never)
+  const boardState = vi.fn(async (options?: { excludeDone?: boolean }) => ({ ...ledger, tasks: ledger.tasks.filter(t => !options?.excludeDone || t.status !== 'done').map(projectBoardCard) }))
+  const controller = new BoardController({ state, boardState, workspaces: async () => [] } as never)
   const download = vi.spyOn(controller as unknown as { download(name: string, body: string, type: string): void }, 'download').mockImplementation(() => {})
   return { controller, state, ledger, download }
 }
@@ -29,6 +31,8 @@ it.each(['json', 'csv'] as const)('%s export includes completed tasks while keep
     f.controller.setDoneCollapsed(true)
     await f.controller.refresh()
     expect(f.controller.getSnapshot().ledger.tasks.map(t => t.id)).toEqual(['t-todo', 't-archive'])
+    expect(f.state).not.toHaveBeenCalled()
+    expect(f.controller.getSnapshot().ledger.tasks[0]).not.toHaveProperty('comments')
     // An export must also pick up host changes made after the last render.
     f.ledger.tasks.push(task('t-new', 'todo'))
     if (format === 'json') await f.controller.exportJson()

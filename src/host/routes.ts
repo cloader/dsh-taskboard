@@ -1,3 +1,4 @@
+import type { BoardLedger } from '../shared/board-card.ts'
 import { archiveTaskSessions } from './archive-sessions.ts'
 import { assertNotReferenced, dependenciesEnabled, dependencyError, gateEnabled, referencingTasks, validateDependencies } from '../shared/dependencies.ts'
 import { applyHumanWaitingPatch } from '../shared/human-wait.ts'
@@ -311,7 +312,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
   const subscribers = new Set<ServerResponse>()
   let heartbeat: NodeJS.Timeout | undefined
 
-  const queueSummary = (ledger: TaskLedger) => {
+  const queueSummary = (ledger: BoardLedger) => {
     let depth = 0
     let dispatching = 0
     let oldestQueuedAt: number | undefined
@@ -499,7 +500,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         if (pathname === `${ROUTE_PREFIX}/state`) {
           if (typeof store.syncFromDisk === 'function') await store.syncFromDisk()
           else await store.load()
-          const ledger = store.snapshot()
+          const ledger = url.searchParams.get('view') === 'board' ? store.boardSnapshot() : store.snapshot()
           const excludeDone = url.searchParams.get('excludeDone') === 'true' || url.searchParams.get('excludeDone') === '1'
           const doneCount = ledger.tasks.filter(t => t.trashedAt === undefined && (t.status === 'done' || isArchivedAccepted(t))).length
           // Retain completed prerequisites so dependency indicators remain accurate
@@ -659,6 +660,8 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
 
         const taskMatch = pathname.match(TASK_RE)
         if (taskMatch !== null) {
+          if (typeof store.syncFromDisk === 'function') await store.syncFromDisk()
+          else await store.load()
           const task = store.get(taskMatch[1]!)
           if (task === undefined) { const f = fail('not_found', 'no such task'); json(res, f.res, f.status); return }
           json(res, { ok: true, value: task })

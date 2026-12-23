@@ -10,7 +10,7 @@ import { waitFor } from './wait-for.ts'
 
 /** Stub a route payload. */
 function routeResponse(path: string): unknown {
-  if (path === '/dsh-taskboard/state') {
+  if (path === '/dsh-taskboard/state' || path === '/dsh-taskboard/state?view=board') {
     return { ok: true, value: { schemaVersion: 1, revision: 3, tasks: [] } }
   }
   if (path === '/dsh-taskboard/workspaces') {
@@ -1343,6 +1343,7 @@ describe('client half', () => {
       ],
       comments: [], executions: [],
     }
+    Object.assign(client, { get: async () => task })
     controller.openEditor('t-cl')
     host = document.createElement('div')
     document.body.append(host)
@@ -1971,7 +1972,7 @@ describe('client half', () => {
     let stateFetches = 0
     const dynFetch = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
-      if (path === '/dsh-taskboard/state') {
+      if (path === '/dsh-taskboard/state' || path === '/dsh-taskboard/state?view=board') {
         stateFetches += 1
         return new Response(JSON.stringify({ ok: true, value: { schemaVersion: 1, revision, tasks: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -2021,7 +2022,7 @@ describe('client half', () => {
     let wsFailures = 0
     const dynFetch = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
-      if (path === '/dsh-taskboard/state') {
+      if (path === '/dsh-taskboard/state' || path === '/dsh-taskboard/state?view=board') {
         stateFetches += 1
         return new Response(JSON.stringify({ ok: true, value: { schemaVersion: 1, revision: 1, tasks: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
@@ -2060,7 +2061,7 @@ describe('client half', () => {
       let wsFetches = 0
       const dynFetch = vi.fn(async (input: RequestInfo | URL) => {
         const path = String(input)
-        if (path === '/dsh-taskboard/state') {
+        if (path === '/dsh-taskboard/state' || path === '/dsh-taskboard/state?view=board') {
           return new Response(JSON.stringify({ ok: true, value: { schemaVersion: 1, revision: 1, tasks: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
         }
         if (path === '/dsh-taskboard/workspaces') {

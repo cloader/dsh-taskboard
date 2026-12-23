@@ -9,7 +9,8 @@ import type { SessionArchiveResult } from '../shared/api.ts'
  * @module dsh-taskboard/client/controller
  */
 import type { AttachmentUpload, ChangeEvent, DiagnosticsResponse, QueueClearResponse, QueueSummary, DiffResponse, ImportCommitResponse, ImportPreviewResponse, MergeRepoResult, PromptCompletionsResponse, StorageStatus, TaskTemplate, TaskTemplateSpec, UpdateTaskBody, WorkspaceView } from '../shared/api.ts'
-import type { ChecklistItem, TaskLedger, TaskRecord, Urgency } from '../shared/protocol.ts'
+import type { BoardLedger } from '../shared/board-card.ts'
+import type { ChecklistItem, TaskRecord, Urgency } from '../shared/protocol.ts'
 import { emptyLedger, isArchivedAccepted } from '../shared/protocol.ts'
 import type { TaskboardClient } from './api.ts'
 import type { SessionJumper, SessionJumpResult } from './session-jump.ts'
@@ -54,7 +55,7 @@ function loadView(): { workspaceId?: string; urgencies: Urgency[]; sortBy: SortB
 export interface ControllerState {
   archiveSessionsSupported?: boolean
   sessionArchive?: { taskId: string; result: SessionArchiveResult }
-  ledger: TaskLedger
+  ledger: BoardLedger
   workspaces: WorkspaceView[]
   filters: BoardFilters
   /** Free-text search over title/id (case-insensitive). */
@@ -72,10 +73,13 @@ export interface ControllerState {
   doneCount?: number
   /** Selected task id (detail view); undefined closes the detail. */
   selectedId?: string
+  selectedTask?: TaskRecord
+  detailError?: string
   /** Task form modal visible (create when editingId is unset). */
   composerOpen: boolean
   /** Task being edited in the form modal; unset = create mode. */
   editingId?: string
+  editingTask?: TaskRecord
   /** Secondary (canceled/archived/trashed) tab visible. */
   secondaryOpen: boolean
   /** Health-diagnostics panel (⚙) visible. */
@@ -138,6 +142,8 @@ export class BoardController {
   /** External close bridge (official panel mode); undefined in legacy mode. */
   private closeRequester: (() => void) | undefined
   private disposeStream: (() => void) | undefined
+  private detailRequest = 0
+  private editRequest = 0
   private refreshInFlight: Promise<void> | undefined
   private healTimer: ReturnType<typeof setTimeout> | undefined
   private healAttempts = 0
@@ -210,7 +216,7 @@ export class BoardController {
         // frame.
         for (let round = 0; round < 3; round++) {
           const [ledgerResult, workspacesResult] = await Promise.allSettled([
-            Promise.resolve().then(() => this.client.state({ excludeDone: this.state.doneCollapsed })),
+            Promise.resolve().then(() => (this.client.boardState?.({ excludeDone: this.state.doneCollapsed }) ?? this.client.state({ excludeDone: this.state.doneCollapsed }))),
             Promise.resolve().then(() => this.client.workspaces()),
           ])
           const patch: Partial<ControllerState> = {}
@@ -218,16 +224,14 @@ export class BoardController {
           let resetWorkspaceFilter = false
           if (ledgerResult.status === 'fulfilled') {
             const ledger = ledgerResult.value
-            let selected: TaskRecord | undefined
-            if (this.state.selectedId !== undefined) {
-              selected = ledger.tasks.find(t => t.id === this.state.selectedId)
-            }
+            const selected = ledger.tasks.find(t => t.id === this.state.selectedId)
             Object.assign(patch, {
               archiveSessionsSupported: ledger.capabilities?.archiveSessions === true,
               ledger,
               doneCount: typeof ledger.doneCount === 'number' ? ledger.doneCount : ledger.tasks.filter(t => t.trashedAt === undefined && (t.status === 'done' || isArchivedAccepted(t))).length,
               queue: ledger.queue,
               selectedId: selected === undefined ? undefined : this.state.selectedId,
+              selectedTask: selected === undefined ? undefined : 'card' in selected ? (this.state.selectedTask?.id === selected.id ? this.state.selectedTask : undefined) : selected,
             })
           } else {
             errors.push(`state: ${ledgerResult.reason instanceof Error ? ledgerResult.reason.message : String(ledgerResult.reason)}`)
@@ -245,6 +249,7 @@ export class BoardController {
           }
           patch.error = errors.length > 0 ? errors.join('; ') : undefined
           this.setState(patch)
+          if (ledgerResult.status === 'fulfilled' && this.state.selectedId !== undefined && this.state.ledger.tasks.some(t => t.id === this.state.selectedId && 'card' in t)) void this.loadDetail(this.state.selectedId)
           if (resetWorkspaceFilter) this.persistView()
           if (ledgerResult.status !== 'fulfilled' || this.seenRevision === undefined || ledgerResult.value.revision >= this.seenRevision) break
         }
@@ -368,21 +373,52 @@ export class BoardController {
   }
 
   /** Select a task (open detail). */
-  select(id?: string): void { this.setState({ selectedId: id }) }
+  select(id?: string): void {
+    this.detailRequest++
+    const task = this.state.ledger.tasks.find(t => t.id === id)
+    this.setState({ selectedId: id, selectedTask: task && !('card' in task) ? task : this.state.selectedTask?.id === id ? this.state.selectedTask : undefined, detailError: undefined })
+    if (id !== undefined && (task === undefined || 'card' in task)) void this.loadDetail(id)
+  }
+
+  private async loadDetail(id: string): Promise<void> {
+    const request = ++this.detailRequest
+    try {
+      const task = await this.client.get(id)
+      if (request === this.detailRequest && this.state.selectedId === id && !this.disposed) {
+        this.setState({ selectedTask: task, detailError: undefined })
+      }
+    } catch (error) {
+      if (request === this.detailRequest && this.state.selectedId === id && !this.disposed) {
+        this.setState({ detailError: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
 
   /** Show/hide the task form (create mode when opening); always blank (no template prefill). */
-  setComposer(open: boolean): void { this.setState({ composerOpen: open, editingId: undefined, templatePrefill: undefined }) }
+  setComposer(open: boolean): void { this.editRequest++; this.setState({ composerOpen: open, editingId: undefined, editingTask: undefined, templatePrefill: undefined }) }
 
   /** Open the create form prefilled from a chosen template (0.4.0). */
   newFromTemplate(spec: TaskTemplateSpec): void {
-    this.setState({ composerOpen: true, editingId: undefined, templatePrefill: spec })
+    this.editRequest++
+    this.setState({ composerOpen: true, editingId: undefined, editingTask: undefined, templatePrefill: spec })
   }
 
   /** Open the form modal editing an existing task (clears any template prefill). */
-  openEditor(id: string): void { this.setState({ composerOpen: true, editingId: id, templatePrefill: undefined }) }
+  openEditor(id: string): void {
+    const request = ++this.editRequest
+    const card = this.state.ledger.tasks.find(t => t.id === id)
+    const task = this.state.selectedTask?.id === id ? this.state.selectedTask : card && !('card' in card) ? card : undefined
+    this.setState({ composerOpen: true, editingId: id, editingTask: task, templatePrefill: undefined })
+    if (task !== undefined) return
+    void Promise.resolve().then(() => this.client.get(id)).then(record => {
+      if (request === this.editRequest && this.state.editingId === id && !this.disposed) this.setState({ editingTask: record })
+    }).catch(error => {
+      if (request === this.editRequest && this.state.editingId === id && !this.disposed) this.setState({ composerOpen: false, editingId: undefined, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
 
   /** Close the form modal whatever its mode. */
-  closeForm(): void { this.setState({ composerOpen: false, editingId: undefined, templatePrefill: undefined }) }
+  closeForm(): void { this.editRequest++; this.setState({ composerOpen: false, editingId: undefined, editingTask: undefined, templatePrefill: undefined }) }
 
   /** Toggle the secondary tab. */
   toggleSecondary(): void { this.setState({ secondaryOpen: !this.state.secondaryOpen }) }
@@ -547,7 +583,7 @@ export class BoardController {
   async update(id: string, ifVersion: number, body: Omit<UpdateTaskBody, 'ifVersion'>): Promise<boolean> {
     try {
       await this.client.update(id, { ifVersion, ...body })
-      this.setState({ composerOpen: false, editingId: undefined, error: undefined })
+      this.setState({ composerOpen: false, editingId: undefined, editingTask: undefined, error: undefined })
       await this.refresh()
       return true
     } catch (error) {
@@ -842,7 +878,7 @@ export class BoardController {
   async remove(id: string, ifVersion: number, purge: boolean): Promise<void> {
     try {
       await this.client.remove(id, purge ? { purge: true } : { ifVersion })
-      if (purge) this.setState({ selectedId: undefined })
+      if (purge) this.select(undefined)
       await this.refresh()
     } catch (error) {
       this.setState({ error: error instanceof Error ? error.message : String(error) })

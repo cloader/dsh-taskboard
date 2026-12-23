@@ -7,7 +7,8 @@ export function dependenciesEnabled(settings: BoardSettings | undefined): boolea
 export function gateEnabled(settings: BoardSettings | undefined, gate: DependencyGate): boolean {
   return dependenciesEnabled(settings) && (settings?.dependencyGates?.[gate] ?? true)
 }
-export function dependencyState(tasks: readonly TaskRecord[], task: TaskRecord) {
+type DependencyTask = Pick<TaskRecord, 'id' | 'title' | 'workspaceId' | 'status' | 'trashedAt' | 'blockedBy'> & (Pick<TaskRecord, 'comments'> | { archivedAccepted: boolean })
+export function dependencyState(tasks: readonly DependencyTask[], task: DependencyTask) {
   const byId = new Map(tasks.map(t => [t.id, t]))
   return (task.blockedBy ?? []).map(id => {
     const prerequisite = byId.get(id)
@@ -16,7 +17,7 @@ export function dependencyState(tasks: readonly TaskRecord[], task: TaskRecord) 
     return { id, title: prerequisite?.title ?? id, status: prerequisite?.status ?? 'missing', satisfied }
   })
 }
-export function dependencyError(tasks: readonly TaskRecord[], task: TaskRecord): string | undefined {
+export function dependencyError(tasks: readonly DependencyTask[], task: DependencyTask): string | undefined {
   const waiting = dependencyState(tasks, task).filter(d => !d.satisfied)
   return waiting.length ? `dependency_blocked: ${waiting.map(d => `${d.title} (${d.id}, ${d.status})`).join(', ')}` : undefined
 }
@@ -41,7 +42,7 @@ export function validateDependencies(tasks: readonly TaskRecord[], task: TaskRec
   }
   return ids
 }
-export function referencingTasks(tasks: readonly TaskRecord[], id: string): TaskRecord[] {
+export function referencingTasks<T extends Pick<TaskRecord, 'id' | 'blockedBy'>>(tasks: readonly T[], id: string): T[] {
   return tasks.filter(t => t.id !== id && (t.blockedBy ?? []).includes(id))
 }
 export function assertNotReferenced(ledger: TaskLedger, id: string): void {
