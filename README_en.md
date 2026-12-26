@@ -228,10 +228,12 @@ The 0.6.6 fix reserves space below the native caption controls based on the boar
 
 ## Development
 
+Use npm with the checked-in `package-lock.json`. mise selects Node.js from `.tool-versions`. If you previously used Bun in this checkout, run `npm ci` to rebuild dependencies so Windows won't pick up leftover `.exe` launchers.
+
 ```bash
 git clone https://github.com/cloader/dsh-taskboard.git
 cd dsh-taskboard
-npm install && npm run build    # dual build: host ESM + client CJS
+npm ci && npm run build         # dual build: host ESM + client CJS
 npm test                        # full vitest suite (including real-git mirror integration tests)
 node tests/manual-git-e2e.mjs   # real-git end-to-end manual test (full worktree chain + resume + diff viewer)
 ```
