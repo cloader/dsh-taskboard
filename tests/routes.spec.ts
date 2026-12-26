@@ -495,6 +495,31 @@ describe('taskboard routes', () => {
     }
   })
 
+  it('issue #133: a hung workspace probe degrades only its own record and never hangs the payload', async () => {
+    // A dead mount point makes the nested-repo scan pend forever. The route
+    // must still answer within the per-workspace deadline: the bad workspace
+    // comes back degraded (no git), healthy ones stay intact.
+    const prevNested = gitBehavior.nestedRepos
+    const savedFind = scannerFace.findNestedRepos
+    wsList.push({ id: 'ws-hang', path: '/proj/hang', title: 'Hang' })
+    scannerFace.findNestedRepos = path => path === '/proj/hang' ? new Promise(() => { /* never settles */ }) : savedFind(path)
+    gitBehavior.nestedRepos = []
+    try {
+      const body = await (await fetch(`${base}/dsh-taskboard/workspaces`)).json()
+      expect(body.value.find((w: { id: string }) => w.id === 'ws-hang')).toMatchObject({ gitAvailable: false, repoCount: 0, degraded: true })
+      expect(body.value.find((w: { id: string }) => w.id === 'ws-a')).not.toHaveProperty('degraded')
+      // The negative cache makes the NEXT request fast (no second deadline wait).
+      const t0 = Date.now()
+      const again = await (await fetch(`${base}/dsh-taskboard/workspaces`)).json()
+      expect(again.value.find((w: { id: string }) => w.id === 'ws-hang').gitAvailable).toBe(false)
+      expect(Date.now() - t0).toBeLessThan(500)
+    } finally {
+      scannerFace.findNestedRepos = savedFind
+      gitBehavior.nestedRepos = prevNested
+      wsList.splice(wsList.findIndex(w => w.id === 'ws-hang'), 1)
+    }
+  }, 15_000)
+
   it('creates a task and rejects bad payloads', async () => {
     const ok = await post('/dsh-taskboard/tasks', { title: 'Route task', workspaceId: 'ws-a', urgency: 'urgent' })
     expect(ok.status).toBe(201)

@@ -81,6 +81,12 @@ const ASSET_RE = new RegExp(`^${ROUTE_PREFIX}/assets/([a-f0-9]{64}\\.(?:png|jpg|
 /** How long a workspace git-detection result stays cached (fail-soft). */
 const GIT_DETECT_TTL_MS = 60_000
 
+/** Issue #133: one workspace's probe (fs stat / nested-repo scan / gitignore read)
+ * must never hang the whole /workspaces payload — a dead mount point (ejected
+ * volume, disconnected network share) makes those fs calls pend forever. This
+ * is the per-workspace race deadline, comfortably above git.detect's own 2s. */
+const WORKSPACE_PROBE_TIMEOUT_MS = 3_000
+
 /** The workspaces face routes need (same narrow shape as tools). */
 export type RoutesWorkspaceFace = WorkspaceFace
 
@@ -433,6 +439,29 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
     return { gitAvailable: value, repoCount }
   }
 
+  /**
+   * Issue #133: bound ONE workspace's probe with a race deadline and degrade
+   * only that workspace's record on timeout/error. A hung fs call (dead mount)
+   * must not block the whole /workspaces payload — the route answers with the
+   * remaining healthy workspaces plus a degraded marker for the bad one, and
+   * the probe failure is cached briefly so board refreshes don't re-stall.
+   */
+  const workspaceReposSafe = async (ws: { id: string; path: string }): Promise<{ id: string; path: string; sessionCount: number; gitAvailable: boolean; repoCount: number; degraded?: boolean }> => {
+    const degraded = { gitAvailable: false, repoCount: 0 } as const
+    try {
+      const info = await Promise.race([
+        workspaceRepos(ws.path),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('probe timeout')), WORKSPACE_PROBE_TIMEOUT_MS).unref?.()),
+      ])
+      return { ...ws, sessionCount: 0, ...info }
+    } catch (e) {
+      console.warn(`[dsh-taskboard] workspace probe failed for ${ws.id} (${ws.path}): ${e instanceof Error ? e.message : String(e)} — degrading this workspace only (issue #133)`)
+      // Negative cache so the next board refresh skips the dead path for one TTL period.
+      gitCache.set(ws.path, { value: false, at: options.now(), repoCount: 0 })
+      return { ...ws, sessionCount: 0, ...degraded, degraded: true }
+    }
+  }
+
   /** List orphan worktree dirs: entries under <ws>/.dsh-worktrees owned by no ledger task. */
   const listOrphanWorktrees = async (): Promise<Array<{ workspaceId: string; workspacePath: string; taskId: string; path: string }>> => {
     const orphans: Array<{ workspaceId: string; workspacePath: string; taskId: string; path: string }> = []
@@ -521,11 +550,10 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         }
         if (pathname === `${ROUTE_PREFIX}/workspaces`) {
           const list = workspaces.list()
-          const info = await Promise.all(list.map(ws => workspaceRepos(ws.path)))
-          json(res, {
-            ok: true,
-            value: list.map((ws, i) => ({ ...ws, sessionCount: 0, gitAvailable: info[i]!.gitAvailable, repoCount: info[i]!.repoCount })),
-          })
+          // Issue #133: per-workspace bounded probe — a dead mount degrades
+          // its own record instead of hanging the whole payload.
+          const value = await Promise.all(list.map(ws => workspaceReposSafe(ws)))
+          json(res, { ok: true, value })
           return
         }
         if (pathname === `${ROUTE_PREFIX}/project-sessions`) {
