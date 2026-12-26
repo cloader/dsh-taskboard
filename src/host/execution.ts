@@ -38,7 +38,7 @@ import {
   type TaskModel,
   type TaskRecord,
 } from '../shared/protocol.ts'
-import { type GitFace, type SettlementFacts } from './git.ts'
+import { worktreeReuseError, worktreePathOf, type GitFace, type SettlementFacts } from './git.ts'
 import { isLegacySingle, prepareMirror, type PreparedMirror, type PreparedMirrorRepo } from './isolation.ts'
 import { createRepoScanner, type RepoScanner } from './repos.ts'
 import { MessageId } from './sdk.ts'
@@ -149,7 +149,7 @@ export interface ExecutionDeps {
   liveAgent?: (sessionId: string) => LiveAgentFace | undefined
   /**
    * Git face for worktree isolation (0.3.0). Absent → every worktree-mode
-   * task degrades to the original directory with an isolationNote.
+   * fresh run degrades to the original directory; reuse refuses to start.
    */
   git?: GitFace
   /**
@@ -220,7 +220,7 @@ export interface RunOptions {
   /**
    * 续跑: keep a live worktree/branch exactly as-is (the previous agent's
    * commits and uncommitted changes survive) instead of resetting to the
-   * main HEAD. Falls back to a fresh preparation when none is alive.
+   * main HEAD. Refuses when the original worktree cannot be verified.
    */
   reuseWorktree?: boolean
   /**
@@ -243,6 +243,8 @@ interface RunEntry {
   /** Task mirror prepared for this run (evidence collection at ANY settlement). */
   prepared?: PreparedMirror
   dispose: () => Promise<void>
+  /** The card status before a cancelled, not-yet-dispatched startup. */
+  startupPreviousStatus?: TaskRecord['status']
   stopping?: Promise<void>
   stopped?: boolean
   settlement?: PendingSettlement
@@ -271,6 +273,9 @@ const ACTIVITY_EVENTS = new Set(['turn/start', 'turn/step', 'turn/progress', 'ag
 export class ExecutionService {
   /** Live executions by execution id (settles and cancels remove entries). */
   private readonly runs = new Map<string, RunEntry>()
+  // Keep a cancelled startup from racing a subsequent run's preparation
+  // or cleanup in this host, even after the ledger claim has been released.
+  private readonly starting = new Map<string, { previousStatus?: TaskRecord['status'] }>()
   private disposed = false
 
   /** Detaches the turn/end listener (plugin teardown — review P1). */
@@ -560,6 +565,18 @@ export class ExecutionService {
    * @returns the immediate result; settlement lands in the ledger.
    */
   async run(taskId: string, trigger: ExecutionRecord['trigger'], options?: RunOptions): Promise<RunRequestResult> {
+    if (this.starting.has(taskId)) return { ok: false, error: 'task startup is already in progress' }
+    const startup: { previousStatus?: TaskRecord['status'] } = {}
+    this.starting.set(taskId, startup)
+    try {
+      return await this.startRun(taskId, trigger, options, startup)
+    } finally {
+      this.starting.delete(taskId)
+    }
+  }
+
+  private async startRun(taskId: string, trigger: ExecutionRecord['trigger'], options: RunOptions | undefined,
+    startup: { previousStatus?: TaskRecord['status'] }): Promise<RunRequestResult> {
     if (this.disposed) return { ok: false, error: 'execution service is disposed' }
     const max = typeof this.deps.maxConcurrent === 'function' ? this.deps.maxConcurrent() : this.deps.maxConcurrent ?? DEFAULT_MAX_CONCURRENT
     if (this.runs.size >= max) {
@@ -579,9 +596,20 @@ export class ExecutionService {
     let sessionId = initialClaim
 
     // 0. Resolve code isolation (plan §3.2): explicit 'none' → zero git calls;
-    //    'worktree' (also the omitted default) → prepare below, degrading to
-    //    the original directory fail-soft on any git problem.
-    const isolation: IsolationMode = effectiveIsolation(task)
+    //    'worktree' → prepare below; only fresh runs may degrade to the
+    //    original directory. A requested reuse has to prove its boundary.
+    const previous = [...task.executions].reverse().find(e => e.outcome === 'succeeded')
+    // A comment on a run explicitly recorded as in-place stays in-place,
+    // rather than unexpectedly creating or resetting a checkout.
+    const isolation: IsolationMode = trigger === 'comment' && previous?.isolation === 'none'
+      && !task.executions.some(e => e.worktreePath !== undefined || e.repos?.length)
+      ? 'none' : effectiveIsolation(task)
+    const reuse = options?.reuseWorktree === true || trigger === 'comment'
+    const lastMirror = [...task.executions].reverse().find(e => e.worktreePath !== undefined || e.repos?.length)
+    const expectedRepos = lastMirror?.repos?.map(r => r.repo) ?? (lastMirror?.worktreePath !== undefined ? [''] : [])
+    if (isolation === 'none' && (options?.reuseWorktree === true || (trigger === 'comment' && lastMirror !== undefined))) {
+      return { ok: false, error: '无法安全续跑 Worktree：任务未启用 Worktree 隔离，请恢复隔离设置后重试。' }
+    }
     // Issue #98: an explicit branch (task-level override, possibly pinned
     // earlier) wins; otherwise the board naming preset decides. Either way
     // the FIRST worktree creation pins the result for merge/continuation.
@@ -658,6 +686,7 @@ export class ExecutionService {
         delete target.execution.queuedAt
         target.execution.lastTriggeredAt = options.scheduledWindow
       }
+      startup.previousStatus = target.status
       target.status = 'in_progress'
       target.updatedAt = this.deps.now()
       target.updatedBy = { kind: 'system' }
@@ -674,6 +703,7 @@ export class ExecutionService {
     const prepareIsolation = async (): Promise<void> => {
       if (isolation === 'worktree') {
         if (this.deps.git === undefined) {
+          if (reuse) throw worktreeReuseError(worktreePathOf(workspace.path, task.id), 'git 集成不可用')
           isolationNote = 'git 集成不可用，已在原目录执行'
           await this.patchExecution(executionId, { isolation: 'none', isolationNote, branch: undefined, worktreePath: undefined, baseCommit: undefined })
         } else {
@@ -681,7 +711,7 @@ export class ExecutionService {
             { git: this.deps.git, scanner: this.deps.scanner ?? createRepoScanner() },
             // Comment wake NEVER resets the mirror: the comments review the
             // PREVIOUS run's work, so a fresh checkout would destroy it.
-            { workspacePath: workspace.path, taskId: task.id, branch, branches: task.branches, reuse: options?.reuseWorktree === true || trigger === 'comment' },
+            { workspacePath: workspace.path, taskId: task.id, branch, branches: task.branches, reuse, expectedRepos },
           )
           if ('mirror' in outcome) {
             prepared = outcome.mirror
@@ -699,6 +729,7 @@ export class ExecutionService {
                 : {}),
             })
           } else {
+            if (reuse) throw worktreeReuseError(worktreePathOf(workspace.path, task.id), outcome.note)
             isolationNote = outcome.note
             // Degraded run: clear the optimistic worktree markers.
             await this.patchExecution(executionId, { isolation: 'none', isolationNote, branch: undefined, worktreePath: undefined, baseCommit: undefined })
@@ -706,7 +737,17 @@ export class ExecutionService {
         }
       }
     }
-    if (trigger !== 'scheduled') await prepareIsolation()
+    const failStart = async (message: string, recordError = message): Promise<RunRequestResult> => {
+      // Cleanup only this startup's new worktrees while the claim still
+      // prevents another execution. Never roll back a settled/newer run.
+      await this.cleanupMirror(prepared, workspace.path)
+      await this.failStartup(taskId, executionId, sessionId, initialClaim, startup.previousStatus ?? 'todo', recordError)
+      return { ok: false, error: message }
+    }
+    if (trigger !== 'scheduled') {
+      try { await prepareIsolation() }
+      catch (error) { return failStart(error instanceof Error ? error.message : String(error)) }
+    }
 
     // 2. Create or resume the agent+session inside the task's project, carrying
     //    the pinned model — or the deployment default when unpinned (the
@@ -726,11 +767,7 @@ export class ExecutionService {
       composition = this.deps.composeAgent === undefined ? undefined : await this.deps.composeAgent(task.presetId)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      await this.patchExecution(executionId, { outcome: 'failed', error: `preset 组合失败：${message.slice(0, 400)}`, endedAt: this.deps.now() })
-      await this.revertProgress(taskId)
-      // S1: a run that never started must not leave its worktree behind.
-      await this.cleanupMirror(prepared, workspace.path)
-      return { ok: false, error: `preset composition failed: ${message}` }
+      return failStart(`preset composition failed: ${message}`, `preset 组合失败：${message.slice(0, 400)}`)
     }
     let handle: Awaited<ReturnType<AgentsFace['create']>>
     let reuseFallbackNote: string | undefined
@@ -799,14 +836,16 @@ export class ExecutionService {
       sessionId = handle.agent.id
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      await this.patchExecution(executionId, { outcome: 'failed', error: message.slice(0, 500), endedAt: this.deps.now() })
-      await this.revertProgress(taskId)
-      // S1: a run that never started must not leave its worktree behind.
-      await this.cleanupMirror(prepared, workspace.path)
-      return { ok: false, error: message }
+      return failStart(message)
     }
 
-    if (trigger === 'scheduled') await prepareIsolation()
+    if (trigger === 'scheduled') {
+      try { await prepareIsolation() }
+      catch (error) {
+        if (!handle.borrowed) await handle.dispose().catch(() => { /* best effort */ })
+        return failStart(error instanceof Error ? error.message : String(error))
+      }
+    }
 
     // R3: the startup path above awaited seconds of git + agent work. A
     // cancel() that landed inside that window already settled the execution
@@ -867,10 +906,10 @@ export class ExecutionService {
     if (current?.outcome !== 'running' || cancellationPending || handle.agent.status === 'running') {
       if (!handle.borrowed) await handle.dispose().catch(() => { /* best effort */ })
       if (current?.outcome === 'running' && !cancellationPending) {
-        await this.patchExecution(executionId, { outcome: 'failed', error: 'scheduled session is busy', endedAt: this.deps.now() })
-        await this.revertProgress(taskId)
+        return failStart('scheduled session is busy')
       }
-      return { ok: false, error: current?.outcome === 'running' && !cancellationPending ? 'scheduled session is busy' : 'cancelled during startup' }
+      await this.cleanupMirror(prepared, workspace.path)
+      return { ok: false, error: 'cancelled during startup' }
     }
 
     // 5. Submit the opening pair and settle on quiescence (turn/end errors
@@ -974,8 +1013,11 @@ export class ExecutionService {
           }
           if (pending.outcome !== 'succeeded') {
             if (pending.outcome === 'failed') execution.error = (pending.error ?? 'execution failed').slice(0, 500)
-            if (t.status === 'in_progress' && (pending.outcome === 'cancelled' || t.claimedBy === sessionId)) {
-              t.status = 'todo'
+            const priorStatus = this.runs.get(executionId)?.startupPreviousStatus
+            if (t.status === 'in_progress' && (t.claimedBy === sessionId
+              || (priorStatus !== undefined && execution.sessionId !== undefined && t.claimedBy === execution.sessionId)
+              || (pending.outcome === 'cancelled' && priorStatus === undefined))) {
+              t.status = priorStatus !== undefined && priorStatus !== 'in_progress' ? priorStatus : 'todo'
               t.updatedAt = now
               delete t.claimedBy
               delete t.claimedAt
@@ -1127,19 +1169,20 @@ export class ExecutionService {
    */
   private async cleanupMirror(mirror: PreparedMirror | undefined, workspacePath: string): Promise<void> {
     if (mirror === undefined || this.deps.git === undefined) return
-    // Children first (removeMirror's rule): the root worktree's status shows
-    // its still-present child worktrees as untracked, so removing it first
-    // hits a false dirty-worktree refusal and leaves residue behind. The root
-    // gets the noise exemption but NO force: a reused worktree's real agent
-    // dirt must keep it alive. (Structural-noise residue stays recoverable
-    // through the routes' aggregated mirror removal.)
-    const nestedRels = mirror.repos.filter(r => r.repo !== '').map(r => r.repo)
+    // Only worktrees created during THIS startup can be rolled back. A
+    // clean reused checkout can still contain unmerged commits. Never remove
+    // a parent containing a retained child, and never force-remove anything.
+    const retained: string[] = []
     for (const repo of [...mirror.repos].reverse()) {
+      if (repo.reused === true || retained.some(path => path.startsWith(repo.worktreePath + '/'))) {
+        retained.push(repo.worktreePath)
+        continue
+      }
       const root = repo.repo === '' ? workspacePath : workspacePath + '/' + repo.repo
       try {
-        await this.deps.git.removeWorktree(root, repo.worktreePath,
-          repo.repo === '' && nestedRels.length > 0 ? { exempt: nestedRels } : undefined)
-      } catch { /* best effort (dirty worktrees are kept) */ }
+        const removed = await this.deps.git.removeWorktree(root, repo.worktreePath)
+        if (removed !== 'removed') retained.push(repo.worktreePath)
+      } catch { retained.push(repo.worktreePath) }
     }
   }
 
@@ -1185,6 +1228,7 @@ export class ExecutionService {
       entry = {
         sessionId,
         prepared: this.preparedFromExecution(running),
+        startupPreviousStatus: this.starting.get(taskId)?.previousStatus,
         dispose: async () => {
           if (live !== undefined) { live.cancel({ kind: 'user' }); await live.whenIdle() }
         },
@@ -1477,18 +1521,25 @@ export class ExecutionService {
       .replace(/\{\{lastComments\}\}/g, lastCommentsText)
   }
 
-  /** Move a task back out of in_progress (and release its hold) after a failed start. */
-  private async revertProgress(taskId: string): Promise<void> {
-    await this.deps.store.mutate('execution-recorded', (ledger) => {
+  /** Fail an unstarted execution and restore only the claim it acquired. */
+  private async failStartup(taskId: string, executionId: string, sessionId: string, initialClaim: string,
+    previousStatus: TaskRecord['status'], error: string): Promise<void> {
+    await this.deps.store.mutate('execution-recorded', ledger => {
       const target = ledger.tasks.find(t => t.id === taskId)
-      if (target !== undefined && target.status === 'in_progress') {
-        target.status = 'todo'
-        target.updatedAt = this.deps.now()
+      const execution = target?.executions.find(e => e.id === executionId && e.outcome === 'running')
+      if (target === undefined || execution === undefined) return undefined
+      execution.outcome = 'failed'
+      execution.error = error.slice(0, 500)
+      execution.endedAt = this.deps.now()
+      if (target.claimedBy === initialClaim || target.claimedBy === sessionId) {
+        if (target.status === 'in_progress') {
+          target.status = previousStatus === 'in_progress' ? 'todo' : previousStatus
+          target.updatedAt = this.deps.now()
+        }
         delete target.claimedBy
         delete target.claimedAt
-        return [target]
       }
-      return undefined
+      return [target]
     })
   }
 }

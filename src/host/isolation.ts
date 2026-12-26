@@ -17,7 +17,7 @@
  *   worktree reads as untracked noise there, so the root worktree is only
  *   removable once they are gone.
  *
- * Preparation stays fail-soft at the execution boundary. Destructive removal
+ * Fresh preparation stays fail-soft. Reuse is read-only and fails closed. Destructive removal
  * refuses unknown status and propagates errors to the user action.
  *
  * @module dsh-taskboard/host/isolation
@@ -25,7 +25,7 @@
 import { MAX_MIRROR_REPOS, isValidRelRepoPath } from '../shared/protocol.ts'
 import { lstat, readdir, rmdir } from 'node:fs/promises'
 import type { GitFace } from './git.ts'
-import { statusLineUnder, worktreePathOf, worktreeStatusError } from './git.ts'
+import { statusLineUnder, worktreePathOf, worktreeStatusError, worktreeReuseError } from './git.ts'
 import type { RepoRef, RepoScanner } from './repos.ts'
 
 /** One prepared repo worktree inside a task mirror. */
@@ -138,32 +138,45 @@ async function removeEmptyContainers(root: string): Promise<void> {
  * Repo list: the workspace root repo (GitFace.detect decides, whatever its
  * .git shape) leads, nested parallel repos follow in path order. Each repo
  * gets its own worktree on its pinned branch (or the shared default); reuse keeps live
- * worktrees as-is per repo (续跑), falling back to a fresh preparation per
- * repo — and a stale blocking directory gets one forced-fresh retry.
+ * worktrees as-is per repo (续跑). Reuse is all-or-nothing and never
+ * changes any repo, even when another repo fails verification.
  */
 export async function prepareMirror(
   deps: { git: GitFace; scanner: RepoScanner },
-  args: { workspacePath: string; taskId: string; branch: string; branches?: Record<string, string>; reuse: boolean },
+  args: { workspacePath: string; taskId: string; branch: string; branches?: Record<string, string>; reuse: boolean; expectedRepos?: readonly string[] },
 ): Promise<MirrorPrepareOutcome> {
   const { git, scanner } = deps
 
   // 1. Discover. The root repo is probed through the git face; nested repos
   //    come from the bounded scanner.
   const repos: RepoRef[] = []
+  const mirrorRoot = worktreePathOf(args.workspacePath, args.taskId)
+  let discoveryError: unknown
   let inside = false
   try {
-    inside = await git.detect(args.workspacePath)
-  } catch { /* fail-soft → treated as "root is not a repo" */ }
+    inside = await git.detect(args.workspacePath, error => { discoveryError = error })
+  } catch (error) { discoveryError = error }
   if (inside) repos.push({ relPath: '', absPath: args.workspacePath })
   let nested: RepoRef[] = []
   try {
-    nested = await scanner.findNestedRepos(args.workspacePath)
-  } catch { nested = [] }
+    if (args.reuse) scanner.clearCache()
+    nested = await scanner.findNestedRepos(args.workspacePath, { onError: error => { discoveryError = error } })
+  } catch (error) { discoveryError = error }
   for (const repo of nested) {
     assertRepoKey(repo.relPath)
     repos.push(repo)
   }
 
+  if (args.reuse) {
+    if (discoveryError !== undefined) throw worktreeReuseError(mirrorRoot, '无法完整发现原仓库')
+    const expected = new Set([...(args.expectedRepos ?? []), ...Object.keys(args.branches ?? {})])
+    if ([...expected].some(key => !repos.some(repo => repo.relPath === key))) {
+      throw worktreeReuseError(mirrorRoot, '之前的镜像仓库缺失或无法读取')
+    }
+    if (repos.length === 0 || repos.length > MAX_MIRROR_REPOS) {
+      throw worktreeReuseError(mirrorRoot, '仓库不存在或超过镜像上限')
+    }
+  }
   if (repos.length === 0) {
     // Distinguish 未装 git from 非 git 仓库 (0.3.1 wording preserved).
     let hasBinary = true
@@ -182,7 +195,6 @@ export async function prepareMirror(
 
   // 2. Prepare per repo. FIRST repo failing → whole-run degrade (legacy
   //    semantics); a later failure drops just that repo from the mirror.
-  const mirrorRoot = worktreePathOf(args.workspacePath, args.taskId)
   const prepared: PreparedMirrorRepo[] = []
   const skipped: PreparedMirror['skipped'] = []
   for (let i = 0; i < repos.length; i++) {
@@ -190,15 +202,15 @@ export async function prepareMirror(
     const target = under(mirrorRoot, repo.relPath)
     const branch = repo.relPath === '' ? args.branch : args.branches?.[repo.relPath] ?? args.branch
     let info
-    try {
-      info = await git.prepareWorktree(repo.absPath, target, branch, args.reuse ? 'reuse' : 'fresh')
-    } catch { /* fail-soft */ }
-    if (info === undefined && args.reuse) {
-      // A stale non-matching directory can block reuse; force one fresh
-      // attempt (fresh mode already drops + prunes the stale worktree).
+    if (args.reuse) {
+      // Reuse is read-only; verify every repo, never skip one or fall back
+      // to a destructive fresh creation / in-place execution.
+      info = await git.prepareWorktree(repo.absPath, target, branch, 'reuse')
+      if (info?.reused !== true) throw worktreeReuseError(target, `无法验证分支 ${branch}`)
+    } else {
       try {
         info = await git.prepareWorktree(repo.absPath, target, branch, 'fresh')
-      } catch { /* fail-soft */ }
+      } catch { /* legacy fresh fail-soft */ }
     }
     if (info === undefined) {
       if (i === 0) return { note: 'worktree 准备失败（git 报错或目录被占用），已在原目录执行' }

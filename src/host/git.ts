@@ -9,9 +9,9 @@
  *   into the plugin.
  * - FAIL-SOFT: every call has a timeout and resolves to a benign result
  *   (false / undefined / empty facts) on ANY git failure — a missing git,
- *   a locked worktree, or a damaged repo degrades execution to the original
- *   directory and NEVER fails the ledger or the run pipeline. Only the
- *   explicit user actions (merge / remove / deleteBranch) throw, with a
+ *   a locked worktree, or a damaged repo degrades a fresh execution to the
+ *   original directory. Reuse refuses to proceed if identity cannot be proved.
+ *   Explicit user actions (merge / remove / deleteBranch) also throw, with a
  *   readable message the GUI surfaces as-is.
  * - SERIALIZED structural ops: concurrent isolated executions on the SAME
  *   repository would race on git's index/worktree locks, so every structural
@@ -22,7 +22,7 @@
  *
  * @module dsh-taskboard/host/git
  */
-import { resolve } from 'node:path'
+import { relative, resolve, sep } from 'node:path'
 import { buildBranchName, DEFAULT_BRANCH_NAME_MODE, DEFAULT_BRANCH_NAME_PREFIX, isValidTaskId, type CommitInfo } from '../shared/protocol.ts'
 
 /** Timeout for quick read-only queries (rev-parse / status / log / diff). */
@@ -110,6 +110,13 @@ export function worktreeStatusError(path: string, cause?: unknown): Error & { co
   })
 }
 
+/** Reuse is a read-only operation; failure must never become a fresh run. */
+export function worktreeReuseError(path: string, reason: string): Error & { code: string } {
+  return Object.assign(new Error(`无法安全续跑 Worktree：${path}（${reason}）；已停止执行，原分支和文件未重置，请检查并恢复工作区后重试。`), {
+    code: 'worktree-reuse-unavailable',
+  })
+}
+
 /** Facts needed to open an isolated execution. */
 export interface WorktreeInfo {
   /** Absolute worktree path (the session's cwd). */
@@ -145,8 +152,9 @@ export interface GitFace {
    * Ensure a worktree at `path` on `branch`. Default mode `'fresh'` resets to
    * the main worktree's current HEAD (每次全新); mode `'reuse'` keeps a live
    * worktree exactly as-is (续跑 — agent's commits and uncommitted changes
-   * survive) and falls back to a fresh creation when none is alive. Resolves
-   * undefined on any failure — callers degrade to the original directory.
+   * survive). Reuse throws when the original registered checkout cannot be
+   * verified; it never creates, removes or moves a branch. Fresh preparation
+   * resolves undefined on failure (legacy degradation).
    */
   prepareWorktree(root: string, path: string, branch: string, mode?: 'fresh' | 'reuse'): Promise<WorktreeInfo | undefined>
   /**
@@ -300,16 +308,44 @@ export function createGitFace(exec: ExecFn = realExec): GitFace {
       // commits and uncommitted changes survive; the baseline becomes the
       // worktree's own HEAD so evidence covers only the new run.
       if (mode === 'reuse') {
-        const wtHead = await quick(['rev-parse', 'HEAD'], path)
-        // S14: a readable HEAD is not enough — the worktree must be on OUR
-        // branch, otherwise a user-created repo at the path would be silently
-        // taken over. Foreign or detached → fall through to fresh preparation.
-        const wtBranch = wtHead.ok ? await quick(['rev-parse', '--abbrev-ref', 'HEAD'], path) : undefined
-        if (wtHead.ok && wtHead.stdout.trim().length > 0
-          && wtBranch !== undefined && wtBranch.ok && wtBranch.stdout.trim() === branch) {
-          return { path, branch, baseCommit: wtHead.stdout.trim(), reused: true }
+        // Prove path, branch AND repository identity. rev-parse alone can
+        // walk up to the workspace or accept an unrelated repo with the same
+        // branch name. Porcelain -z handles spaces and quoted path characters.
+        const normalize = (value: string) => process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value)
+        const registered = await quick(['worktree', 'list', '--porcelain', '-z'], root)
+        const fields = registered.stdout.split('\0\0').map(record => record.split('\0'))
+        let expectedPath = normalize(path)
+        // Some platforms report canonical paths (e.g. macOS /private/var).
+        // Resolve only the source repo alias, never a symlink in the target.
+        const lookup = () => fields.find(record => record[0]?.startsWith('worktree ')
+          && normalize(record[0].slice('worktree '.length)) === expectedPath)
+        let entry = lookup()
+        if (registered.ok && entry === undefined && normalize(path).startsWith(normalize(root) + sep)) {
+          const rootTop = await quick(['rev-parse', '--show-toplevel'], root)
+          const prefix = await quick(['rev-parse', '--show-prefix'], root)
+          if (rootTop.ok && rootTop.stdout.trim() && prefix.ok) {
+            const canonicalRoot = resolve(rootTop.stdout.trim(), prefix.stdout.trim())
+            expectedPath = normalize(resolve(canonicalRoot, relative(root, path)))
+            entry = lookup()
+          }
         }
-        // No live worktree on our branch → fall through to a fresh preparation.
+        if (!registered.ok || entry === undefined || !entry.includes(`branch refs/heads/${branch}`)
+          || entry.some(field => field === 'detached' || field === 'prunable' || field.startsWith('prunable '))) {
+          throw worktreeReuseError(path, `预期分支 ${branch} 的注册工作区不存在或已改变`)
+        }
+        const top = await quick(['rev-parse', '--show-toplevel'], path)
+        const wtHead = await quick(['rev-parse', 'HEAD'], path)
+        const wtBranch = await quick(['symbolic-ref', '-q', 'HEAD'], path)
+        const rootCommon = await quick(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
+        const wtCommon = await quick(['rev-parse', '--path-format=absolute', '--git-common-dir'], path)
+        if (!top.ok || !top.stdout.trim() || normalize(top.stdout.trim()) !== expectedPath
+          || !wtHead.ok || !wtHead.stdout.trim() || !entry.includes(`HEAD ${wtHead.stdout.trim()}`)
+          || !wtBranch.ok || wtBranch.stdout.trim() !== `refs/heads/${branch}`
+          || !rootCommon.ok || !wtCommon.ok || !rootCommon.stdout.trim() || !wtCommon.stdout.trim()
+          || normalize(rootCommon.stdout.trim()) !== normalize(wtCommon.stdout.trim())) {
+          throw worktreeReuseError(path, `无法确认原仓库、工作区或分支 ${branch}`)
+        }
+        return { path, branch, baseCommit: wtHead.stdout.trim(), reused: true }
       }
 
       // Baseline: the main worktree's current HEAD (also validates the repo).

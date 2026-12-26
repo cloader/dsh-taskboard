@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+### 0.10.10 — 2026-12-26
+
+- **Worktree 续跑安全**：任一原工作区缺失、游离 HEAD、分支或仓库不匹配时拒绝续跑，不重建、不重置、不降级；多仓库镜像必须完整验证。启动失败或取消仅回收本轮新建的工作区，保留复用的提交和未提交修改；待验收留言唤醒失败仍保留待验收状态及未投递留言。
+
+- **回归验证**：885 项测试、类型检查、构建及真实 Git E2E 通过；DSH 0.3.0-rc.4 Linux 宿主使用本地确定性模型验证两个数据丢失路径、正常脏工作区续跑和留言重试。
+
+**English**
+
+- **Safe Worktree reuse**: refuse continuation when an original checkout is missing, detached, on another branch/repository or cannot be verified across the mirror. Never recreate, reset, or fall back to the original workspace. Failed/cancelled startup cleans only newly created checkouts; reused commits and local changes survive. Failed review comment wakes keep review status and pending comments.
+
+- **Regression coverage**: 885 tests, type checking, build and real Git E2E passed. A real DSH 0.3.0-rc.4 Linux host with a deterministic local model verified both data-loss paths, dirty-checkout continuation and comment retries.
+
 ### 0.10.9
 
 - **工作区枚举**（[#133](https://github.com/cloader/dsh-taskboard/issues/133)）：按工作区限制探测时间，共享并发请求，保留已确认的 Git 信息。超时或失败会显示提示，迟到的扫描结果不会覆盖新缓存。

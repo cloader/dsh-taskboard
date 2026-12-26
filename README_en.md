@@ -14,7 +14,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 - **Archive sessions, archive tasks (0.10.6)**: archiving a session in the DSH session list (including bulk workspace archive) moves the task currently pointing at that session to archived when it is in review, done or canceled. An in-review task is treated as accepted (a system-comment marker shows "Accepted" on archived cards/details, satisfies dependents and counts toward completion statistics); linked Jira issues are written back first, and a failed write leaves the task in review with a warning. Backlog, todo and in-progress tasks stay put, and restoring a session does not restore its task.
 - **10 `taskboard_*` agent tools** plus code-level protocol gates: agents can never move a task to *done*, held tasks cannot be snatched away, cross-project claims are rejected
 - **Execution**: manual, one-shot scheduled, or host-side periodic cron runs (keep running when the browser closes); scheduled tasks can reuse an existing session in the selected project; periodic tasks can return to todo each round or keep a review record while creating the next todo card
-- **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); non-git projects fall back automatically
+- **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); fresh runs in non-git projects fall back automatically
 - **Efficient acceptance**: DoD acceptance checklists (agent checks items off with evidence), structured execution reports (summary / changed files / checks / artifacts / risks), in-board diff viewer
 - **Lightweight large boards (0.10.8)**: load only the fields needed to display cards and fetch full task details on demand; live updates, dependencies, archived acceptance, and complete exports remain intact.
 - **Live board**: SSE real-time refresh, five-column flow, persisted filters & sorting, JSON import/export and task templates; ledger changes written by other processes through `TaskStore` sync without restarting DSH (0.10.4)
@@ -47,7 +47,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 | --- | --- | --- |
 | DeepSeek Harness | ≥ 0.2.2-rc.3 | Compatibility declared through `engines.dsh`; requires official panel support and the web profile |
 | Node.js | ≥ 24.9.0 | Plugin runtime; ≥ 24.12.0 recommended for local development and source builds |
-| git | optional | Required for worktree isolation; falls back to running in place when missing |
+| git | optional | Required for worktree isolation; fresh runs fall back to running in place when missing |
 
 > **Panel requirement from 0.9.8**: DSH manages the board entry and page through its official panels. Upgrade older DSH installations before updating the plugin.
 
@@ -209,7 +209,7 @@ Yes. Scheduling lives in the host process and is browser-independent; missed win
 By default, the system retains this round for review and creates the next todo card. In the task form, choose **Return to todo** instead to reuse the card at the next cron window. Both policies are host-enforced; existing cron tasks without an explicit setting use the default create-successor behavior too.
 
 **My project isn't a git repo — does it still work?**
-Yes. Worktree isolation degrades automatically to in-place execution with the reason recorded in the execution history; everything else is unaffected.
+Yes. Fresh worktree runs may fall back to in-place execution with the reason recorded in the execution history. Reuse-runs and isolated comment wakes fail closed if the original registered worktree, branch or whole mirror cannot be verified. They never reset a branch or fall back to the main checkout. Failed or cancelled startup cleans up only worktrees created in that startup; reused checkouts remain intact.
 
 **How do multiple projects cooperate?**
 Tasks attach to projects (= DSH workspaces). Claiming validates session ownership: only sessions inside the task's project can claim/execute it — no cross-project snatching.
@@ -261,6 +261,12 @@ ZenTao and TAPD credentials remain in the host-only plaintext `dsh-taskboard-ext
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.10.10
+
+- **Safe continuation**: refuse reuse if a worktree is missing, detached, on the wrong branch or repository, or cannot be verified across the mirror. Never reset the branch or fall back to the original workspace.
+- **Startup rollback protection**: a failed or canceled startup cleans only newly created worktrees; reused commits and uncommitted changes survive. Failed review wakes retain review status and pending comments.
+- **Testing**: 885 tests, type checking, build and real Git E2E passed. Both previously reproduced data-loss paths were verified fixed on a real DSH 0.3.0-rc.4 Linux host with a deterministic local model.
 
 ### 0.10.9
 
