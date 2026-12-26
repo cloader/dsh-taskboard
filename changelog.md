@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+### 0.10.9
+
+- **工作区枚举**（[#133](https://github.com/cloader/dsh-taskboard/issues/133)）：按工作区限制探测时间，共享并发请求，保留已确认的 Git 信息。超时或失败会显示提示，迟到的扫描结果不会覆盖新缓存。
+
+**English**
+
+- **Workspace discovery** ([#133](https://github.com/cloader/dsh-taskboard/issues/133)) limits probe time per workspace, shares concurrent checks and preserves confirmed Git information. The form flags partial results. Late scans cannot overwrite newer cache entries.
+
 ### 0.10.8 — 2026-12-23
 
 - **看板状态轻量化**：看板通过 `/state?view=board` 加载轻量卡片，打开详情时才获取正文、提示词、留言、完整执行记录及验收证据。保留卡片统计、依赖、会话跳转、归档验收标记与完整 JSON/CSV 导出。原有 `/state` 全量接口和持久化格式不变（[#131](https://github.com/cloader/dsh-taskboard/issues/131)）。

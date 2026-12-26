@@ -272,7 +272,7 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 
 ### 0.10.9
 
-- **workspaces 枚举不再被坏路径挂死**（[#133](https://github.com/cloader/dsh-taskboard/issues/133)）：真实 profile 下某个 workspace 路径落在不响应的挂载点（已断开的网络卷等）时，`/dsh-taskboard/workspaces` 会因文件系统调用无限挂起而整体超时。现在每个 workspace 的探测（svn 检查 / git 检测 / 嵌套仓库扫描 / gitignore 读取）有 3 秒竞速上限，超时或出错只将该条记录降级为「无 git」并附 `degraded` 标记（宿主日志注明原因），其余 workspace 正常返回；失败结果进入 60 秒负缓存，看板刷新不会反复等待。修复在 DSH 0.3.0-rc.4 报告的环境上复现的挂死。
+- **工作区列表超时处理**（[#133](https://github.com/cloader/dsh-taskboard/issues/133)）：`/dsh-taskboard/workspaces` 无需等待任务账本加载。每个工作区最多等待 3 秒，探测超时或出错时保留已确认的 Git 信息，其他项目照常返回。任务表单会提示信息不完整，1 分钟后刷新可重新探测。宿主日志记录枚举耗时及失败阶段。枚举整体超出 8 秒预算时，接口返回 HTTP 504 和 `workspace_timeout`。
 
 ### 0.10.8
 

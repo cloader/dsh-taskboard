@@ -72,7 +72,12 @@ describe('createGitFace (scripted exec)', () => {
     expect(await git.detect('/r')).toBe(true)
 
     const git2 = createGitFace(scripted([{ match: a => a.includes('rev-parse'), result: bad('not a git repository') }]))
-    expect(await git2.detect('/r')).toBe(false)
+    const errors: unknown[] = []
+    expect(await git2.detect('/r', error => errors.push(error))).toBe(false)
+    expect(errors).toHaveLength(0)
+    const denied = createGitFace(scripted([{ match: a => a.includes('rev-parse'), result: bad('permission denied') }]))
+    expect(await denied.detect('/r', error => errors.push(error))).toBe(false)
+    expect(errors).toHaveLength(1)
 
     const git3 = createGitFace(scripted([{ match: a => a.includes('rev-parse'), result: ok('false\n') }]))
     expect(await git3.detect('/r')).toBe(false)
