@@ -13,7 +13,7 @@ import { createServer, type Server } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerTaskboardRoutes } from '../src/host/routes.ts'
 import { TaskStore, type LedgerChange } from '../src/host/store.ts'
 import { TemplateStore } from '../src/host/templates.ts'
@@ -43,6 +43,8 @@ let dir: string
 /** Per-test store file counter (unique names keep a fresh store from ever
  *  reading a previous test's ledger file). */
 let storeSeq = 0
+let clock = 5_000
+let ready = async (): Promise<void> => {}
 
 // Mutable workspace list + mutable git behavior (tests swap these).
 const WS_BASE: Array<{ id: string; path: string; title: string }> = [
@@ -194,7 +196,8 @@ beforeAll(async () => {
   disposeRoutes = registerTaskboardRoutes(ctxFace as never, {
     store: storeFace as unknown as InstanceType<typeof TaskStore>,
     workspaces,
-    now: () => 5_000,
+    now: () => clock,
+    ready: () => ready(),
     run: async (id, runOptions) => { runCalls.push({ id, runOptions }); return { ok: true, executionId: 'e-x', sessionId: 's-x' } },
     commentRun: async id => { commentRunCalls.push(id); return commentRunImpl(id) },
     cancel: async id => { cancelCalls.push(id); return { ok: true, executionId: 'e-x' } },
@@ -227,6 +230,8 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
+  clock = 5_000
+  ready = async () => {}
   // Fresh ledger + template file per test: nothing leaks in from a previous
   // test's writes, and no test needs to "restore state for later tests".
   storeSeq += 1
@@ -494,6 +499,90 @@ describe('taskboard routes', () => {
       gitBehavior.nestedRepos = prevNested
     }
   })
+
+  it('issue #133: workspace discovery does not depend on ledger readiness', async () => {
+    const blocked = vi.fn(() => new Promise<void>(() => {}))
+    ready = blocked
+    const response = await fetch(`${base}/dsh-taskboard/workspaces`, { signal: AbortSignal.timeout(2000) })
+    expect(response.status).toBe(200)
+    expect(blocked).not.toHaveBeenCalled()
+  })
+
+  it('issue #133: a failed scan is distinguishable from a plain directory', async () => {
+    const savedFind = scannerFace.findNestedRepos
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    wsList.push({ id: 'ws-error', path: '/proj/error', title: 'Denied' })
+    scannerFace.findNestedRepos = async path => {
+      if (path === '/proj/error') throw new Error('EACCES')
+      return savedFind(path)
+    }
+    try {
+      const body = await (await fetch(`${base}/dsh-taskboard/workspaces`)).json()
+      expect(body.value.at(-1)).toMatchObject({ degraded: true, degradedReason: 'error', gitAvailable: false })
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/ws-error.*EACCES/))
+    } finally {
+      scannerFace.findNestedRepos = savedFind
+      warn.mockRestore()
+    }
+  })
+
+  it('issue #133: a slow registry returns a structured 504 before starting probes', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const list = vi.spyOn(workspaces, 'list').mockImplementation(() => {
+      vi.advanceTimersByTime(8_001)
+      return wsList.slice()
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const res = await fetch(`${base}/dsh-taskboard/workspaces`)
+      expect(res.status).toBe(504)
+      expect(await res.json()).toMatchObject({ ok: false, error: { code: 'workspace_timeout' } })
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      list.mockRestore()
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('issue #133: concurrent probes share a deadline, keep known Git facts and discard late results', async () => {
+    const savedFind = scannerFace.findNestedRepos
+    wsList.push({ id: 'ws-hang', path: '/proj/hang', title: 'Hang' })
+    wsList.push({ id: 'ws-root', path: '/proj/root', title: 'Known Git' })
+    wsList.push({ id: 'ws-good', path: '/proj/good', title: 'Healthy' })
+    gitBehavior.detect = async path => path === '/proj/root'
+    let release!: () => void
+    let scans = 0
+    scannerFace.findNestedRepos = async path => {
+      if (path === '/proj/hang' && ++scans === 1) return new Promise(resolve => { release = () => resolve([]) })
+      if (path === '/proj/root') return new Promise(() => {})
+      if (path === '/proj/good' || path === '/proj/hang') return [{ relPath: 'repo', absPath: path + '/repo' }]
+      return savedFind(path)
+    }
+    const read = async () => (await (await fetch(`${base}/dsh-taskboard/workspaces`, { signal: AbortSignal.timeout(6000) })).json()).value
+    const find = (rows: Array<{ id: string }>, id: string) => rows.find(w => w.id === id)
+    try {
+      const [first, second] = await Promise.all([read(), read()])
+      expect(second).toEqual(first)
+      expect(find(first, 'ws-hang')).toMatchObject({ gitAvailable: false, repoCount: 0, degraded: true, degradedReason: 'timeout' })
+      expect(find(first, 'ws-root')).toMatchObject({ gitAvailable: true, repoCount: 1, degraded: true })
+      expect(find(first, 'ws-good')).toMatchObject({ gitAvailable: true, repoCount: 1 })
+      expect(find(first, 'ws-good')).not.toHaveProperty('degraded')
+      expect(await read()).toEqual(first)
+      expect(scans).toBe(1)
+      clock += 60_001
+      wsList.splice(wsList.findIndex(w => w.id === 'ws-root'), 1)
+      const fresh = await read()
+      expect(find(fresh, 'ws-hang')).toMatchObject({ gitAvailable: true, repoCount: 1 })
+      expect(find(fresh, 'ws-hang')).not.toHaveProperty('degraded')
+      release()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(await read()).toEqual(fresh)
+      expect(scans).toBe(2)
+    } finally {
+      scannerFace.findNestedRepos = savedFind
+    }
+  }, 15_000)
 
   it('creates a task and rejects bad payloads', async () => {
     const ok = await post('/dsh-taskboard/tasks', { title: 'Route task', workspaceId: 'ws-a', urgency: 'urgent' })

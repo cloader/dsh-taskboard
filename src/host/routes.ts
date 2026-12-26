@@ -54,6 +54,7 @@ import {
 import { WORKTREE_DIR, worktreePathOf, type GitFace } from './git.ts'
 import { removeMirror, repoMainPath } from './isolation.ts'
 import { createRepoScanner, type RepoScanner } from './repos.ts'
+import { createWorkspaceProbe, listWorkspaces, WorkspaceTimeout } from './workspace-probe.ts'
 import { activeHostLocale } from './locale.ts'
 import type { CatalogModelItem, CatalogPresetItem, MergeRepoResult, TaskTemplate } from '../shared/api.ts'
 import type { TemplateStore } from './templates.ts'
@@ -77,9 +78,6 @@ const TASK_DIFF_RE = new RegExp(`^${ROUTE_PREFIX}/tasks/([^/]+)/diff$`)
 const TASK_RE = new RegExp(`^${ROUTE_PREFIX}/tasks/([^/]+)$`)
 const TASK_ACTION_RE = new RegExp(`^${ROUTE_PREFIX}/tasks/([^/]+)/([\\w-]+)$`)
 const ASSET_RE = new RegExp(`^${ROUTE_PREFIX}/assets/([a-f0-9]{64}\\.(?:png|jpg|gif|webp))$`)
-
-/** How long a workspace git-detection result stays cached (fail-soft). */
-const GIT_DETECT_TTL_MS = 60_000
 
 /** The workspaces face routes need (same narrow shape as tools). */
 export type RoutesWorkspaceFace = WorkspaceFace
@@ -345,22 +343,20 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
   }
   const unsubscribeBroadcast = store.subscribe(broadcast)
 
-  // Workspace git detection, TTL-cached and fail-soft (false on any error):
-  // feeds the create-form isolation toggle and the diagnostics panel.
-  const gitCache = new Map<string, { value: boolean; at: number; repoCount?: number }>()
   const gitHinted = new Set<string>()
 
   /** Whether <root>/.gitignore (missing file counts as missing) ignores our worktree dir. */
-  const gitignoreMissing = async (path: string): Promise<boolean> => {
+  const gitignoreMissing = async (path: string, signal?: AbortSignal): Promise<boolean> => {
     try {
       const { readFile } = await import('node:fs/promises')
-      const ignore = await readFile(join(path, '.gitignore'), 'utf8')
+      const ignore = await readFile(join(path, '.gitignore'), { encoding: 'utf8', signal })
       return !ignore.split('\n').some(l => {
         const t = l.trim().replace(/\/+$/, '')
         return t === WORKTREE_DIR || t === `/${WORKTREE_DIR}`
       })
-    } catch {
-      return true // no .gitignore at all (or unreadable) → suggest creating one
+    } catch (error) {
+      if (signal && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return true
     }
   }
 
@@ -380,58 +376,19 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
     }
   }
 
-  /**
-   * Workspace repo facts for the form (0.6.3): `gitAvailable` gates the
-   * worktree option, `repoCount` feeds the mirror badge. Availability now
-   * covers PARALLEL MULTI-REPO workspaces too: a root repo qualifies as
-   * before, and a workspace whose root is NOT a repo still qualifies when
-   * the scanner finds nested repos — prepareMirror isolates exactly that
-   * container shape (mirror root = plain dir, one worktree per nested repo),
-   * so the form must not lock the capability away.
-   */
-  const workspaceRepos = async (path: string): Promise<{ gitAvailable: boolean; repoCount: number }> => {
-    if (options.git === undefined) return { gitAvailable: false, repoCount: 0 }
-    const hit = gitCache.get(path)
-    if (hit !== undefined && options.now() - hit.at < GIT_DETECT_TTL_MS) {
-      return { gitAvailable: hit.value, repoCount: hit.repoCount ?? (hit.value ? 1 : 0) }
+  const probeWorkspace = createWorkspaceProbe(options.git, sharedScanner, options.now, async (path, signal) => {
+    if (gitHinted.has(path)) return
+    const missing = await gitignoreMissing(path, signal)
+    if (signal.aborted || gitHinted.has(path)) return
+    gitHinted.add(path)
+    if (missing) {
+      const file = `${path}/.gitignore`
+      const hint = activeHostLocale(ctx) === 'zh'
+        ? `建议在 ${file} 加入一行 ${WORKTREE_DIR}/ 以隐藏任务 worktree 目录（不会自动修改）`
+        : `suggests adding one line to ${file}: ${WORKTREE_DIR}/ to hide the task worktree directory (no automatic edits)`
+      console.info(`[dsh-taskboard] ${hint}`)
     }
-    // Fast-path: SVN repositories never host git mirrors — skip nested scans completely.
-    try {
-      const { stat } = await import('node:fs/promises')
-      if ((await stat(join(path, '.svn'))).isDirectory()) {
-        gitCache.set(path, { value: false, at: options.now(), repoCount: 0 })
-        return { gitAvailable: false, repoCount: 0 }
-      }
-    } catch { /* not svn */ }
-    let rootRepo = false
-    try {
-      rootRepo = await options.git.detect(path)
-    } catch { /* fail-soft → false */ }
-    // gitignore 建议 (plan §3.2): suggest (never write) ignoring our
-    // worktree directory, once per workspace per host run. Root repos only.
-    // The line is localized from the DSH locale preference (see host/locale.ts).
-    if (rootRepo && !gitHinted.has(path)) {
-      gitHinted.add(path)
-      if (await gitignoreMissing(path)) {
-        const file = `${path}/.gitignore`
-        const hint = activeHostLocale(ctx) === 'zh'
-          ? `建议在 ${file} 加入一行 ${WORKTREE_DIR}/ 以隐藏任务 worktree 目录（不会自动修改）`
-          : `suggests adding one line to ${file}: ${WORKTREE_DIR}/ to hide the task worktree directory (no automatic edits)`
-        console.info(`[dsh-taskboard] ${hint}`)
-      }
-    }
-    // The nested scan always runs: repoCount needs it even when the root
-    // is a repo (root repo + nested repos = the mirror shape). The scanner's
-    // own TTL cache keeps repeated workspace polls cheap.
-    let nestedCount = 0
-    try {
-      nestedCount = (await sharedScanner.findNestedRepos(path)).length
-    } catch { /* fail-soft → 0 */ }
-    const value = rootRepo || nestedCount > 0
-    const repoCount = (rootRepo ? 1 : 0) + nestedCount
-    gitCache.set(path, { value, at: options.now(), repoCount })
-    return { gitAvailable: value, repoCount }
-  }
+  })
 
   /** List orphan worktree dirs: entries under <ws>/.dsh-worktrees owned by no ledger task. */
   const listOrphanWorktrees = async (): Promise<Array<{ workspaceId: string; workspacePath: string; taskId: string; path: string }>> => {
@@ -483,6 +440,18 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           json(res, { ok: true, value: await options.storage.status() })
           return
         }
+        // This route reads the live registry, not the ledger. A stalled storage
+        // migration must not block discovery of otherwise healthy workspaces.
+        if (pathname === `${ROUTE_PREFIX}/workspaces`) {
+          try {
+            const value = await listWorkspaces(() => workspaces.list(), probeWorkspace)
+            json(res, { ok: true, value })
+          } catch (error) {
+            if (!(error instanceof WorkspaceTimeout)) throw error
+            json(res, { ok: false, error: { code: 'workspace_timeout', message: error.message } }, 504)
+          }
+          return
+        }
         await options.ready?.()
         const assetMatch = pathname.match(ASSET_RE)
         if (assetMatch !== null) {
@@ -516,15 +485,6 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
               capabilities: { archiveSessions: typeof workspaces.archiveSession === 'function' },
               queue: queueSummary(ledger),
             },
-          })
-          return
-        }
-        if (pathname === `${ROUTE_PREFIX}/workspaces`) {
-          const list = workspaces.list()
-          const info = await Promise.all(list.map(ws => workspaceRepos(ws.path)))
-          json(res, {
-            ok: true,
-            value: list.map((ws, i) => ({ ...ws, sessionCount: 0, gitAvailable: info[i]!.gitAvailable, repoCount: info[i]!.repoCount })),
           })
           return
         }

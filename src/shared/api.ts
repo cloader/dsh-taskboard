@@ -22,6 +22,7 @@ export type ApiErrorCode =
   | 'version_conflict'
   | 'invalid_transition'
   | 'forbidden'
+  | 'workspace_timeout'
   | 'internal'
 
 /** Success envelope. */
@@ -66,7 +67,17 @@ export type CommentRunResponse = { delivered: 'live' | 'run'; count: number; exe
  * task mirror of this workspace would cover (root repo + nested) — the form's
  * worktree option shows the mirror badge when it exceeds 1.
  */
-export type WorkspaceView = { id: string; path: string; title: string; sessionCount: number; gitAvailable?: boolean; repoCount?: number }
+export type WorkspaceView = {
+  id: string
+  path: string
+  title: string
+  sessionCount: number
+  gitAvailable?: boolean
+  repoCount?: number
+  /** Partial results retain any repositories already confirmed. */
+  degraded?: boolean
+  degradedReason?: 'timeout' | 'error'
+}
 /** Sessions currently owned by one project and eligible for explicit reuse. */
 export type ProjectSessionView = { id: string; title?: string }
 

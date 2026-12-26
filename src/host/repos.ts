@@ -61,7 +61,7 @@ export interface RepoRef {
 
 /** Injectable IO face (unit tests script the layout without a filesystem). */
 export interface RepoIo {
-  /** Direct child directory names of `dir` ([] on any error). */
+  /** Direct child directory names of `dir`. The scanner handles IO failures. */
   readDir(dir: string): Promise<string[]>
   /** Whether `dir` contains a `.git` DIRECTORY (true independent repo). */
   hasGitDir(dir: string): Promise<boolean>
@@ -70,20 +70,17 @@ export interface RepoIo {
 /** Real IO over node:fs/promises (dynamic import like the git face). */
 const realRepoIo: RepoIo = {
   async readDir(dir) {
-    try {
-      const { readdir } = await import('node:fs/promises')
-      const entries = await readdir(dir, { withFileTypes: true })
-      return entries.filter(e => e.isDirectory()).map(e => e.name)
-    } catch {
-      return []
-    }
+    const { readdir } = await import('node:fs/promises')
+    const entries = await readdir(dir, { withFileTypes: true })
+    return entries.filter(e => e.isDirectory()).map(e => e.name)
   },
   async hasGitDir(dir) {
     try {
       const { stat } = await import('node:fs/promises')
       return (await stat(`${dir}/.git`)).isDirectory()
-    } catch {
-      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
     }
   },
 }
@@ -91,7 +88,7 @@ const realRepoIo: RepoIo = {
 /** The scanner: discovery plus its TTL cache. */
 export interface RepoScanner {
   /** Discover the nested parallel repos of a workspace (cache-backed). */
-  findNestedRepos(workspacePath: string): Promise<RepoRef[]>
+  findNestedRepos(workspacePath: string, options?: { signal?: AbortSignal; onError?: (error: unknown) => void }): Promise<RepoRef[]>
   /** Drop every cached discovery (mirror teardown re-discovers fresh — the TTL cache only serves the prepare/merge hot path). */
   clearCache(): void
 }
@@ -104,39 +101,39 @@ export interface RepoScanner {
 export function createRepoScanner(io: RepoIo = realRepoIo, ttlMs: number = CACHE_TTL_MS): RepoScanner {
   const cache = new Map<string, { at: number; repos: RepoRef[] }>()
 
-  const scanDir = async (dir: string, rel: string, depth: number, out: RepoRef[]): Promise<void> => {
-    if (depth > MAX_SCAN_DEPTH) return
-    const names = (await io.readDir(dir)).slice().sort()
-    for (const name of names) {
-      if (name.startsWith('.') || SKIP_DIRS.has(name)) continue
-      const childRel = rel.length === 0 ? name : `${rel}/${name}`
-      const childAbs = `${dir}/${name}`
-      if (await io.hasGitDir(childAbs)) {
-        // A discovered repo is a LEAF: repos nested inside it (vendored
-        // copies) are not part of the workspace's parallel layout.
-        out.push({ relPath: childRel, absPath: childAbs })
-        continue
-      }
-      // One unreadable subtree must not sink the whole walk (fail-soft).
-      try {
-        await scanDir(childAbs, childRel, depth + 1, out)
-      } catch { /* skip the unreadable subtree */ }
-    }
-  }
-
   return {
-    async findNestedRepos(workspacePath) {
+    async findNestedRepos(workspacePath, { signal, onError } = {}) {
       const root = workspacePath.replace(/[\\/]+$/, '')
       const now = Date.now()
       const cached = cache.get(root)
       if (ttlMs > 0 && cached !== undefined && now - cached.at < ttlMs) return cached.repos
       const out: RepoRef[] = []
-      try {
-        await scanDir(root, '', 1, out)
-      } catch {
-        /* fail-soft: keep whatever was found before the error */
+      let failed = false
+      const report = (error: unknown): void => {
+        if (!failed && !signal?.aborted) onError?.(error)
+        failed = true
       }
-      if (ttlMs > 0) cache.set(root, { at: now, repos: out })
+      const scanDir = async (dir: string, rel: string, depth: number): Promise<void> => {
+        if (depth > MAX_SCAN_DEPTH || signal?.aborted) return
+        const names = (await io.readDir(dir)).slice().sort()
+        for (const name of names) {
+          if (signal?.aborted) return
+          if (name.startsWith('.') || SKIP_DIRS.has(name)) continue
+          const childRel = rel.length === 0 ? name : `${rel}/${name}`
+          const childAbs = `${dir}/${name}`
+          try {
+            if (await io.hasGitDir(childAbs)) {
+              // Repositories are leaves. Do not include their vendored copies.
+              out.push({ relPath: childRel, absPath: childAbs })
+            } else {
+              await scanDir(childAbs, childRel, depth + 1)
+            }
+          } catch (error) { report(error) }
+        }
+      }
+      await scanDir(root, '', 1).catch(report)
+      // A late walk must never replace a fresh result or seed the isolation cache.
+      if (!failed && !signal?.aborted && ttlMs > 0) cache.set(root, { at: now, repos: out })
       return out
     },
     clearCache() {

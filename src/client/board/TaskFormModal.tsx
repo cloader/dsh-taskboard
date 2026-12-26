@@ -358,6 +358,11 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
   // branch and its baseline depend on the choice — plan §3.1).
   const isolationLocked = editing && ((task.executions?.length ?? 0) > 0 || task.status === 'in_progress')
   const gitOk = controller.gitAvailable(workspaceId)
+  const workspace = state.workspaces.find(ws => ws.id === workspaceId)
+  const probeWarning = workspace?.degraded
+    ? t(workspace.degradedReason === 'timeout' ? 'form.iso.probeTimeout' : 'form.iso.probeError')
+    : undefined
+  const unavailableHint = probeWarning ? t('form.iso.unknown') : t('form.iso.nonGit')
   // 0.6.3: how many repos a task mirror of this workspace would cover — >1
   // shows the auto-mirror note under the picker (multi-repo is automatic,
   // there is deliberately no per-task repo selection this release).
@@ -781,12 +786,12 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
                   className="dsh-atb-mode-opt"
                   data-on={isolation === 'worktree'}
                   disabled={isolationDisabled}
-                  title={isolationLocked ? t('form.iso.locked') : !gitOk ? t('form.iso.nonGit') : t('form.iso.worktreeTitle')}
+                  title={isolationLocked ? t('form.iso.locked') : !gitOk ? unavailableHint : t('form.iso.worktreeTitle')}
                   onClick={() => setIsolation('worktree')}
                 >
                   <span className="dsh-atb-mode-name">{t('form.iso.worktree')}</span>
                   <span className="dsh-atb-mode-hint">
-                    {isolationLocked ? t('form.iso.lockedShort') : !gitOk ? t('form.iso.nonGit') : t('form.iso.worktreeHint')}
+                    {isolationLocked ? t('form.iso.lockedShort') : !gitOk ? unavailableHint : t('form.iso.worktreeHint')}
                   </span>
                 </button>
                 <button
@@ -798,13 +803,14 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
                   onClick={() => setIsolation('none')}
                 >
                   <span className="dsh-atb-mode-name">{t('form.iso.none')}</span>
-                  <span className="dsh-atb-mode-hint">{isolationLocked ? t('form.iso.lockedShort') : !gitOk ? t('form.iso.noneHintNonGit') : t('form.iso.noneHint')}</span>
+                  <span className="dsh-atb-mode-hint">{isolationLocked ? t('form.iso.lockedShort') : !gitOk && !probeWarning ? t('form.iso.noneHintNonGit') : t('form.iso.noneHint')}</span>
                 </button>
               </div>
-              {!gitOk && !isolationLocked && (
+              {probeWarning && <span className="dsh-atb-isolation-note" role="status">{probeWarning}</span>}
+              {!gitOk && !isolationLocked && !probeWarning && (
                 <span className="dsh-atb-isolation-note">{t('form.iso.nonGitNote')}</span>
               )}
-              {gitOk && !isolationLocked && repoCount > 1 && (
+              {gitOk && !isolationLocked && !probeWarning && repoCount > 1 && (
                 <span className="dsh-atb-isolation-note" data-mirror="true">{t('form.iso.mirrorNote', { n: repoCount })}</span>
               )}
               {isolation === 'worktree' && (

@@ -101,10 +101,29 @@ describe('repo discovery (0.6.3)', () => {
       hasGitDir: async dir => dir === '/ws/ok-repo',
     }
     const scanner = createRepoScanner(io, 0)
-    const repos = await scanner.findNestedRepos('/ws')
+    const errors: unknown[] = []
+    const repos = await scanner.findNestedRepos('/ws', { onError: error => errors.push(error) })
+    expect(errors).toHaveLength(1)
     // ok-repo discovered; the throwing child is tolerated (readDir rejection
     // propagates only into that subtree's absence via the scanner's try/catch
     // at the root — here the whole walk survives and yields the good repo).
     expect(repos.map(r => r.relPath)).toEqual(['ok-repo'])
+  })
+
+  it('issue #133: an aborted scan cannot overwrite a newer scanner cache entry', async () => {
+    let release!: (names: string[]) => void
+    let calls = 0
+    const scanner = createRepoScanner({
+      readDir: async () => ++calls === 1 ? new Promise(resolve => { release = resolve }) : ['fresh'],
+      hasGitDir: async () => true,
+    })
+    const controller = new AbortController()
+    const stale = scanner.findNestedRepos('/ws', { signal: controller.signal })
+    controller.abort()
+    const fresh = await scanner.findNestedRepos('/ws')
+    release(['stale'])
+    await stale
+    expect(fresh.map(r => r.relPath)).toEqual(['fresh'])
+    expect(await scanner.findNestedRepos('/ws')).toBe(fresh)
   })
 })

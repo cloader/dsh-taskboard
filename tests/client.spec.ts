@@ -342,6 +342,8 @@ describe('client half', () => {
       workspaces: async () => [
         { id: 'ws-git', path: '/p/g', title: 'G', sessionCount: 0, gitAvailable: true },
         { id: 'ws-plain', path: '/p/n', title: 'N', sessionCount: 0, gitAvailable: false },
+        { id: 'ws-timeout', path: '/p/t', title: 'T', sessionCount: 0, gitAvailable: false, degraded: true, degradedReason: 'timeout' },
+        { id: 'ws-partial', path: '/p/e', title: 'E', sessionCount: 0, gitAvailable: true, degraded: true, degradedReason: 'error' },
         // 0.6.3: a multi-repo workspace (repoCount > 1) shows the mirror note.
         { id: 'ws-mirror', path: '/p/m', title: 'M', sessionCount: 0, gitAvailable: true, repoCount: 3 },
       ],
@@ -390,6 +392,19 @@ describe('client half', () => {
     await new Promise(r => setTimeout(r, 10))
     expect(creates[1]).toMatchObject({ workspaceId: 'ws-plain' })
     expect((creates[1] as Record<string, unknown>).isolation).toBeUndefined()
+
+    wsSelect.value = 'ws-timeout'
+    wsSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 10))
+    expect(isoOpts().every(o => o.disabled)).toBe(true)
+    expect(host.textContent).toContain('工作区探测超时')
+    expect(host.textContent).not.toContain('非 git 仓库')
+
+    wsSelect.value = 'ws-partial'
+    wsSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 10))
+    expect(isoOpts().every(o => !o.disabled)).toBe(true)
+    expect(host.textContent).toContain('工作区探测出错')
 
     // Multi-repo workspace (0.6.3): worktree stays enabled and the mirror
     // note names the repo count (auto-mirror, no per-task repo selection).

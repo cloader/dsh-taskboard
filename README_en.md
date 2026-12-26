@@ -262,6 +262,10 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ## Changelog
 
+### 0.10.9
+
+- **Workspace discovery** ([#133](https://github.com/cloader/dsh-taskboard/issues/133)) runs independently of ledger startup. Each workspace has a 3-second probe budget. If a check fails or times out, the form warns about incomplete results and keeps confirmed Git information. Refresh after one minute to retry. Host logs include timings and failure stages. Enumeration has an 8-second budget and returns HTTP 504 with `workspace_timeout` if exceeded.
+
 ### 0.10.8
 
 - **Lightweight board state**: `/state?view=board` returns compact cards; descriptions, prompts, comments and full execution histories load on demand. The full-state API, JSON/CSV export and durable format are unchanged ([#131](https://github.com/cloader/dsh-taskboard/issues/131)).

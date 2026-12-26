@@ -270,6 +270,10 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 
 ## 升级日志
 
+### 0.10.9
+
+- **工作区列表超时处理**（[#133](https://github.com/cloader/dsh-taskboard/issues/133)）：`/dsh-taskboard/workspaces` 无需等待任务账本加载。每个工作区最多等待 3 秒，探测超时或出错时保留已确认的 Git 信息，其他项目照常返回。任务表单会提示信息不完整，1 分钟后刷新可重新探测。宿主日志记录枚举耗时及失败阶段。枚举整体超出 8 秒预算时，接口返回 HTTP 504 和 `workspace_timeout`。
+
 ### 0.10.8
 
 - **看板状态轻量化**：`/state?view=board` 仅返回轻量卡片；描述、提示词、留言和完整执行记录在打开详情时按需加载。保留原全量接口、JSON/CSV 导出和持久化格式（[#131](https://github.com/cloader/dsh-taskboard/issues/131)）。

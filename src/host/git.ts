@@ -138,7 +138,7 @@ export interface SettlementFacts {
 /** The narrow git face the rest of the plugin depends on. */
 export interface GitFace {
   /** Whether `root` sits inside a usable git work tree (fail-soft → false). */
-  detect(root: string): Promise<boolean>
+  detect(root: string, onError?: (error: unknown) => void): Promise<boolean>
   /** Whether a usable git binary answers at all (distinguishes 未装 git vs 非 git 仓库). */
   binaryAvailable(): Promise<boolean>
   /**
@@ -238,6 +238,8 @@ const realExec: ExecFn = (args, options) => new Promise(resolve => {
     const { execFile } = await import('node:child_process')
     execFile('git', args, {
       cwd: options.cwd,
+      // Distinguish a plain directory from probe failures in any host locale.
+      ...(args[1] === '--is-inside-work-tree' ? { env: { ...process.env, LC_ALL: 'C' } } : {}),
       timeout: options.timeout ?? QUICK_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 4 * 1024 * 1024,
@@ -280,8 +282,11 @@ export function createGitFace(exec: ExecFn = realExec): GitFace {
   }
 
   return {
-    async detect(root) {
+    async detect(root, onError) {
       const r = await quick(['rev-parse', '--is-inside-work-tree'], root)
+      if (!r.ok && !r.stderr.includes('not a git repository')) {
+        onError?.(new Error(r.stderr.trim() || 'git rev-parse failed or timed out'))
+      }
       return r.ok && r.stdout.trim() === 'true'
     },
 
