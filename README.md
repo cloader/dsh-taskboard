@@ -232,12 +232,10 @@ agent：
 
 ## 开发
 
-使用 npm 和仓库中的 `package-lock.json` 安装依赖。mise 会按 `.tool-versions` 选择 Node.js。若此前在同一目录用过 Bun，请运行 `npm ci` 重建依赖，避免 Windows 优先调用遗留的同名 `.exe`。
-
 ```bash
 git clone https://github.com/cloader/dsh-taskboard.git
 cd dsh-taskboard
-npm ci && npm run build         # host ESM + client CJS 双构建
+npm install && npm run build    # host ESM + client CJS 双构建
 npm test                        # vitest 全量（含真实 git 镜像集成测试）
 node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 + 续跑 + diff 查看器）
 ```
