@@ -440,7 +440,7 @@ try{
       await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dsh-atb-team-card strong')).some(e=>e.textContent==='TEAM_GUI_TASK'),{timeout:15000})
       assert.ok((await snapshot(L)).cards.some(c=>c.title==='TEAM_GUI_TASK'))
       // Search and edit through the actual rendered plugin, not a mocked UI.
-      const searchInput=await page.$('input[placeholder="Search title, project or member"], input[placeholder="搜索标题、项目或成员"]')
+      const searchInput=await page.$('input[placeholder="Search title, description, prompt, comments, reports…"], input[placeholder="搜索标题、描述、提示词、评论、报告等"]')
       assert.ok(searchInput);await fill(searchInput,'TEAM_GUI_TASK')
       await page.waitForFunction(()=>document.querySelectorAll('.dsh-atb-team-card').length===1)
       await page.evaluate(()=>document.querySelector('.dsh-atb-team-card')?.click())
