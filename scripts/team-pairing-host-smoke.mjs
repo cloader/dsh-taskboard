@@ -201,14 +201,22 @@ try {
       await page.setViewport({width:1440,height:900})
       for(const cookie of L.cookie.split('; ')){const eq=cookie.indexOf('=');await browser.setCookie({name:cookie.slice(0,eq),value:cookie.slice(eq+1),domain:'127.0.0.1',path:'/'})}
       await page.goto(L.origin,{waitUntil:'domcontentloaded'})
-      try{await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||'')),{timeout:5000});await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||''))?.click())}catch{}
+      // Wait for the preview notice countdown, then click the real visible
+      // button instead of dispatching a DOM event behind a blocking modal.
+      try{
+        await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||'')&&!b.disabled),{timeout:20000})
+        const handle=await page.evaluateHandle(()=>Array.from(document.querySelectorAll('button')).find(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||'')&&!b.disabled))
+        await handle.asElement()?.click()
+        await page.waitForFunction(()=>!Array.from(document.querySelectorAll('button')).some(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||'')),{timeout:10000})
+      }catch{assert.equal(await page.evaluate(()=>document.body.innerText.includes('Preview Notice')),false,'Preview notice still blocking GUI')}
       await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/Task board|任务看板/.test(b.textContent||'')||/Task board|任务看板/.test(b.getAttribute('title')||'')),{timeout:30000})
       await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>/Task board|任务看板/.test(b.textContent||'')||/Task board|任务看板/.test(b.getAttribute('title')||''))?.click())
       await page.waitForSelector('.dsh-atb-board',{timeout:30000})
       await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-toolbar button')).find(b=>/Team collaboration|团队协作/.test(b.textContent||''))?.click())
       await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dsh-atb-team-row')).some(r=>r.textContent?.includes('Alice')&&r.textContent?.includes('A fixture')&&/Approve join|批准加入/.test(r.textContent)),{timeout:30000})
       await page.screenshot({path:join(root,'pairing-pending-gui.png')})
-      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team-row')).find(r=>r.textContent?.includes('Alice')&&r.textContent?.includes('A fixture'))?.querySelector('button')?.click())
+      const approveButton=await page.evaluateHandle(()=>Array.from(document.querySelectorAll('.dsh-atb-team-row')).find(r=>r.textContent?.includes('Alice')&&r.textContent?.includes('A fixture'))?.querySelector('button'))
+      assert.ok(approveButton.asElement());await approveButton.asElement().click()
       approveA=await waitFor(async()=> (await L.get('/team')).admissions.find(a=>a.id===pairA.pairing.id&&a.status==='approved'),'GUI approval saved')
       assert.deepEqual(errors,[])
       pass('real DSH Chromium: Leader renders pending pairing and approves via actual button')
