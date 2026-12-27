@@ -140,6 +140,8 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             void act('config', { mode, ...(mode === 'server' ? { port: Number(port), bindHost, tlsEnabled, ...(tlsEnabled ? { tlsCertPath, tlsKeyPath } : {}) } : mode === 'client' ? { ...(url !== view?.serverUrl ? { url } : {}), ...(token ? { token } : {}) } : {}) }, () => { setInvite(''); setToken(''); setSelected(''); setEdit(undefined); setFilter('all') })
           }}>{t('team.save')}</button>
           {view && <small>{t(`team.${view.mode}`)} · {view.mode === 'local' ? t('team.off') : view.connected ? t('team.online') : t('team.offline')}</small>}
+          {view?.mode === 'client' && view.connected && <small>{t(view.eventsConnected ? 'team.liveConnected' : 'team.pollFallback')}</small>}
+          {view?.mode === 'client' && !view.connected && view.state && view.cachedAt !== undefined && <small>{t('team.staleSnapshot')}: {new Date(view.cachedAt).toLocaleString()}</small>}
           {view?.mode === 'client' && <button className={button} disabled={busy} onClick={() => { if (window.confirm(t('team.detachConfirm'))) void act('detach', { confirm: true }, () => { setMode('local'); setSelected(''); setEdit(undefined); setFilter('all') }) }}>{t('team.detach')}</button>}
         </section>
         {(error || view?.error) && <p className="dsh-atb-error">{error || view?.error}</p>}

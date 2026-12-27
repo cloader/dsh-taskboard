@@ -14,7 +14,7 @@ export interface TeamProgress {
   checklist?: TeamChecklistItem[]
   /** Monotonic local task revision, reset with the grant. */
   localVersion?: number
- }
+}
 /** Host-observed commit metadata, never worktree paths or commit subjects. */
 export interface TeamGitRepository {
   repo: string

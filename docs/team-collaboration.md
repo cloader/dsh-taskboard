@@ -83,6 +83,8 @@ npm run build
 npm test
 # 指定已安装的 DSH bin.js、真实已安装插件的 web profile 和全新可写测试目录
 node scripts/team-host-smoke.mjs /path/to/dsh/lib/bin.js /path/to/dsh/profiles/web /tmp/dsh-team-smoke
+# 第四轮新增综合实测，TLS 证书由 OpenSSL 在测试临时目录创建
+node scripts/team-round4-host-smoke.mjs /path/to/dsh/lib/bin.js /path/to/dsh/profiles/web /tmp/dsh-team-round4
 ```
 
 真实宿主 smoke 使用三个独立 DSH_HOME 与 disposable Git 仓库、独立本地模拟模型端点，不发起线上模型请求。覆盖私有隔离、两个成员实际 Bash 与 report 工具、Leader 验收/退回、多主机公共池竞争、无效映射与 Worktree 启动回滚、丢 ACK 后成员重启和凭证轮换幂等重传、凭证撤销、本地任务隔离、草稿隐藏和版本化编辑、启动栅栏与公共任务退回、单卡同步冲突后的独立报告回传、Leader Agent 的成员/任务查询和幂等派单、成员预授权自动执行、真实增量与旧协议兼容、失效游标回退和 Leader 重启。测试目录含一次性测试邀请凭证，请勿公开整目录，提交时只分享脱敏结果 JSON。
