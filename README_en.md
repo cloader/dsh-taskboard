@@ -282,11 +282,15 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ## Changelog
 
-### 0.10.10
+### 0.11.0
 
+- **Team boards**. Leaders can publish tasks to individual members or a shared space. Members map projects to local workspaces, claim tasks and run them. Reports, comments and checklist progress sync back to the Leader for acceptance or revision. Thanks to [@Fnckerpoi](https://github.com/Fnckerpoi) for contributing Server/Client collaboration in [PR #136](https://github.com/cloader/dsh-taskboard/pull/136).
+- **One-click team creation**. Leaders can confirm the suggested LAN adapter, create a team and copy an invitation. Taskboard generates and reuses a self-signed certificate and selects an available port from 8443 through 8453. Advanced settings still support a fixed port and custom PEM files.
+- **Join by invitation**. Paste the full invitation to preview the team name, HTTPS address and SHA-256 fingerprint. Click Apply to join. The client sends the application only if the certificate fingerprint matches. Both parties compare the pairing code before the Leader approves the request.
+- **After upgrading**, restart `dsh web` and refresh the browser so the host loads the new team API.
 - **Safe continuation**: refuse reuse if a worktree is missing, detached, on the wrong branch or repository, or cannot be verified across the mirror. Never reset the branch or fall back to the original workspace.
 - **Startup rollback protection**: a failed or canceled startup cleans only newly created worktrees; reused commits and uncommitted changes survive. Failed review wakes retain review status and pending comments.
-- **Testing**: 885 tests, type checking, build and real Git E2E passed. Both previously reproduced data-loss paths were verified fixed on a real DSH 0.3.0-rc.4 Linux host with a deterministic local model.
+- **Testing**. All 936 tests, type checking and the build passed on Windows with Node.js 24.24.0. HTTPS loopback tests covered invitations and approvals. Earlier Worktree fixes passed end-to-end tests with Git. A DSH 0.3.0-rc.4 Linux host with a deterministic local model verified both data-loss fixes.
 
 ### 0.10.9
 
