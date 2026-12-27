@@ -27,6 +27,7 @@ import { scheduledSessionResumer, type ScheduledSessionDeps } from './host/sched
 import { createGitFace } from './host/git.ts'
 import { createRepoScanner } from './host/repos.ts'
 import { registerTaskboardRoutes } from './host/routes.ts'
+import { TeamService } from './host/team-service.ts'
 import { SchedulerService } from './host/scheduler.ts'
 import { dshHomePath } from './host/sdk.ts'
 import { TaskStore } from './host/store.ts'
@@ -433,14 +434,11 @@ export function apply(ctx: Context): void {
           } catch { return undefined }
         },
         setPermission: (sessionId, permission) => {
-          try {
-            const permService = agentCtx.get('permissionPresets') as { set(session: unknown, name: string): void } | undefined
-            const sessions = agentCtx.get('sessions') as { get(id: string): unknown } | undefined
-            const session = sessions?.get(sessionId)
-            if (session !== undefined && permService !== undefined) {
-              permService.set(session, permission)
-            }
-          } catch { /* cosmetic */ }
+          const permService = agentCtx.get('permissionPresets') as { set(session: unknown, name: string): void } | undefined
+          const sessions = agentCtx.get('sessions') as { get(id: string): unknown } | undefined
+          const session = sessions?.get(sessionId)
+          if (!session || !permService) throw new Error('Session permissions unavailable')
+          return permService.set(session, permission)
         },
         maxConcurrent,
       })
@@ -472,11 +470,22 @@ export function apply(ctx: Context): void {
         console.warn(`[dsh-taskboard] external sync startup skipped; storage unavailable (${storage.directory()}):`, error)
       })
       agentDisposers.push(() => externalSync.dispose())
+      const team = new TeamService({
+        file: dshHomePath('dsh-taskboard-team.json'),
+        store,
+        credentials: credentialStore,
+        exists: id => workspaces.get(id) !== undefined,
+        run: (id, authorize) => execution.runTeamProjection(id, authorize),
+      })
+      const teamReady = storeReady.then(() => team.start())
+      void teamReady.catch(() => console.warn('[dsh-taskboard] team storage unavailable'))
+      agentDisposers.push(() => team.dispose())
       let disposeRoutes: (() => void) | undefined
       agentCtx.inject(['webServer'], (webCtx: Context) => {
         disposeRoutes = registerTaskboardRoutes(webCtx, {
           store,
           externalSync,
+          team: async cmd => { await teamReady; return team.command(cmd) },
           jira: jiraConnection,
           onTaskCreated,
           onTaskAccepted,

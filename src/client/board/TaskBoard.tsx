@@ -19,6 +19,7 @@ import { DRAG_TYPE, TaskCard } from './TaskCard.tsx'
 import { TaskDetail } from './TaskDetail.tsx'
 import { TaskFormModal } from './TaskFormModal.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
+import { TeamPanel } from './TeamPanel.tsx'
 import { ImportModal } from './ImportModal.tsx'
 import { TemplateManager } from './TemplateManager.tsx'
 import { useAlert } from './AlertModal.tsx'
@@ -155,6 +156,7 @@ export function groupAndSortTasksByWorkspace(
  */
 export function TaskBoard({ controller }: { controller: BoardController }) {
   const t = useT()
+  const [teamOpen, setTeamOpen] = useState(false)
   const state = useSyncExternalStore(
     cb => controller.subscribe(cb),
     () => controller.getSnapshot(),
@@ -235,6 +237,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
     <div className="dsh-atb-board">
       <div className="dsh-atb-toolbar">
         <h2 className="dsh-atb-title">{t('board.title')}</h2>
+        <button type="button" className="dsh-atb-btn" onClick={() => setTeamOpen(true)}>{t('board.team')}</button>
         <span className="dsh-atb-count">{t('board.count.tasks', { n: live.length, rev: state.ledger.revision })}</span>
         <div className="dsh-atb-newmenu">
           <button
@@ -636,6 +639,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
 
       {state.queueOpen && <QueuePanel controller={controller} onAlert={showAlert} />}
 
+      {teamOpen && <TeamPanel workspaces={state.workspaces.map(ws => ({ id: ws.id, name: ws.title || ws.path }))} onClose={() => setTeamOpen(false)} />}
       {state.settingsOpen && <SettingsModal controller={controller} />}
 
       {state.importOpen && <ImportModal controller={controller} />}

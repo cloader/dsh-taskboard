@@ -978,6 +978,8 @@ export function normalizeBlockedBy(value: unknown): string[] {
 }
 
 export type TaskRecord = {
+  /** Local execution mirror owned by TeamRunner. Never claim or rerun as a board task. */
+  teamProjection?: true
   /** Same-workspace prerequisite task ids. */
   blockedBy?: string[]
   /** External tracker provenance; local execution state remains independent. */
@@ -1877,6 +1879,7 @@ export function validateImportedTask(raw: unknown, now: number): { ok: true; tas
     const branchesMap = normalizeBranchesMap(e.branches)
     const task: TaskRecord = {
       id,
+      ...(e.teamProjection === true ? { teamProjection: true as const } : {}),
       title: normalizeTitle(strOr(e, 'title', '')),
       ...(normalizeExternalSource(e.external) !== undefined ? { external: normalizeExternalSource(e.external) } : {}),
       ...(jiraLinkOf(e.jira) !== undefined ? { jira: jiraLinkOf(e.jira) } : {}),

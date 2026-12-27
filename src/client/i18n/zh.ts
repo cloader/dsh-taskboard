@@ -171,6 +171,7 @@ export const zh = {
 
   // ── board toolbar & columns (TaskBoard) ───────────────────────────
   'board.title': 'Agent 任务看板',
+  'board.team': '团队协作',
   'board.count.tasks': '{n} 任务 · rev {rev}',
   'board.action.newTask': '+ 新建任务 ▼',
   'board.action.blankTask': '空白任务',

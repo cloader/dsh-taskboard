@@ -266,6 +266,22 @@ async function post(path: string, body: unknown): Promise<{ status: number; json
 }
 
 describe('taskboard routes', () => {
+  it('hides team projections and rejects local run and move requests', async () => {
+    const created = await post('/dsh-taskboard/tasks', { title: 'Team', workspaceId: 'ws-a', urgency: 'normal' })
+    const id = created.json.value.id as string
+    await store.mutate('task-updated', ledger => {
+      const projection = ledger.tasks.find(t => t.id === id)!
+      projection.teamProjection = true
+      return [projection]
+    })
+    const state = await fetch(`${base}/dsh-taskboard/state`)
+    expect(await state.json()).toMatchObject({ ok: true, value: { tasks: [] } })
+    expect((await fetch(`${base}/dsh-taskboard/tasks/${id}`)).status).toBe(404)
+    expect((await post(`/dsh-taskboard/tasks/${id}/run`, {})).status).toBe(404)
+    expect((await post(`/dsh-taskboard/tasks/${id}/move`, { ifVersion: 1, status: 'in_progress' })).status).toBe(404)
+    expect(runCalls).toEqual([])
+  })
+
   it('disables dependency checks while preserving links, then fails closed after re-enabling', async () => {
     await post('/dsh-taskboard/settings/update', { dependenciesEnabled: true })
     const a = (await post('/dsh-taskboard/tasks', { title: 'A', workspaceId: 'ws-a', urgency: 'normal' })).json.value.id as string
