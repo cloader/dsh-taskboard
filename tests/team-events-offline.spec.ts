@@ -167,7 +167,7 @@ describe('real runtime SSE wake and offline display',()=>{
     expect(offline.connected).toBe(false)
     expect(offline.state?.cards.map(c=>c.id)).toEqual([first.id,second.id])
     expect(offline.cachedAt).toBe(saved.capturedAt)
-    await expect(restarted.request('run',{id:second.id,ifVersion:1,workspaceId:'fixture'})).rejects.toThrow('fetch failed')
+    await expect(restarted.request('run',{id:second.id,ifVersion:1,workspaceId:'fixture'})).rejects.toThrow('Team connection unavailable')
     // Process-local cursor cache intentionally does not survive restart.
     authority=new ObservedAuthority(file);server=await startTeamServer(authority,port)
     const priorFull=fullReads
