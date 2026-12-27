@@ -43,6 +43,61 @@ const gitAvailable = (() => {
 const d = gitAvailable ? describe : describe.skip
 
 d('mirror orchestration on real git (0.6.3)', () => {
+  it('reuse fails closed for a detached or missing nested worktree, preserving every repo', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'dsh-reuse-safe-'))
+    const sha = (cwd: string, ref = 'HEAD') => execFileSync('git', ['rev-parse', ref], { cwd, encoding: 'utf8' }).trim()
+    try {
+      const ws = join(base, 'ws')
+      const sub = join(ws, 'nested')
+      for (const repo of [ws, sub]) {
+        mkdirSync(repo, { recursive: true })
+        git(repo, 'init', '-q')
+        withIdentity(repo)
+        writeFileSync(join(repo, 'tracked.txt'), 'baseline')
+        git(repo, 'add', 'tracked.txt')
+        git(repo, 'commit', '-qm', 'base')
+      }
+      const face = createGitFace()
+      const scanner = createRepoScanner()
+      const args = { workspacePath: ws, taskId: 't-safe', branch: 'task/safe', reuse: false }
+      const fresh = await prepareMirror({ git: face, scanner }, args)
+      if (!('mirror' in fresh)) throw new Error(fresh.note)
+      const [root, child] = fresh.mirror.repos
+      if (!root || !child) throw new Error('expected root and child')
+      for (const repo of [root, child]) {
+        writeFileSync(join(repo.worktreePath, 'feature.txt'), 'committed')
+        git(repo.worktreePath, 'add', 'feature.txt')
+        git(repo.worktreePath, 'commit', '-qm', 'feature')
+        writeFileSync(join(repo.worktreePath, 'tracked.txt'), 'dirty')
+        writeFileSync(join(repo.worktreePath, 'local.txt'), 'untracked')
+      }
+      const rootTip = sha(ws, args.branch)
+      const childTip = sha(sub, args.branch)
+      const resume = { ...args, reuse: true, expectedRepos: ['', 'nested'] }
+      const kept = await prepareMirror({ git: face, scanner }, resume)
+      expect('mirror' in kept && kept.mirror.allReused).toBe(true)
+      git(child.worktreePath, 'checkout', '--detach')
+      await expect(prepareMirror({ git: face, scanner }, resume)).rejects.toMatchObject({ code: 'worktree-reuse-unavailable' })
+      for (const repo of [root, child]) {
+        expect(readFileSync(join(repo.worktreePath, 'tracked.txt'), 'utf8')).toBe('dirty')
+        expect(readFileSync(join(repo.worktreePath, 'local.txt'), 'utf8')).toBe('untracked')
+        expect(readFileSync(join(repo.worktreePath, 'feature.txt'), 'utf8')).toBe('committed')
+      }
+      expect(sha(ws, args.branch)).toBe(rootTip)
+      expect(sha(sub, args.branch)).toBe(childTip)
+      // Simulate an already missing checkout; the existing branch is not reset.
+      git(child.worktreePath, 'checkout', args.branch)
+      git(child.worktreePath, 'restore', 'tracked.txt')
+      rmSync(join(child.worktreePath, 'local.txt'))
+      git(sub, 'worktree', 'remove', child.worktreePath)
+      await expect(prepareMirror({ git: face, scanner }, resume)).rejects.toMatchObject({ code: 'worktree-reuse-unavailable' })
+      expect(sha(sub, args.branch)).toBe(childTip)
+      expect(sha(ws, args.branch)).toBe(rootTip)
+      expect(readFileSync(join(root.worktreePath, 'local.txt'), 'utf8')).toBe('untracked')
+      expect(existsSync(child.worktreePath)).toBe(false)
+    } finally { rmSync(base, { recursive: true, force: true, maxRetries: 3 }) }
+  }, 30_000)
+
   it('preserves uncommitted work when a registered worktree index is corrupt', async () => {
     const base = mkdtempSync(join(tmpdir(), 'dsh-atb-corrupt-index-'))
     try {

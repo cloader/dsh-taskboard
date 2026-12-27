@@ -303,47 +303,57 @@ describe('createGitFace (scripted exec)', () => {
     expect(await no.isAncestor('/r', 'task/x')).toBe(false)
   })
 
-  it('prepareWorktree reuse: a live worktree on OUR branch is kept as-is with its own HEAD as baseline', async () => {
+  it('prepareWorktree reuse: a registered worktree on OUR branch is kept as-is', async () => {
     const exec = scripted([
-      { match: a => a[0] === 'rev-parse' && a[1] === 'HEAD' && a.length === 2, result: ok('wt777\n') },
-      // S14: the reuse probe also verifies the checked-out branch.
-      { match: a => a[0] === 'rev-parse' && a[1] === '--abbrev-ref', result: ok('task/x\n') },
+      { match: a => a[0] === 'worktree' && a[1] === 'list', result: ok('worktree /wt\0HEAD wt777\0branch refs/heads/task/x\0\0') },
+      { match: a => a[0] === 'rev-parse' && a[1] === '--show-toplevel', result: ok('/wt\n') },
+      { match: a => a[0] === 'rev-parse' && a[1] === 'HEAD', result: ok('wt777\n') },
+      { match: a => a[0] === 'symbolic-ref', result: ok('refs/heads/task/x\n') },
+      { match: (a, o) => a.includes('--git-common-dir') && o.cwd === '/r', result: ok('/r/.git\n') },
+      { match: (a, o) => a.includes('--git-common-dir') && o.cwd === '/wt', result: ok('/r/.git\n') },
     ])
     const info = await createGitFace(exec).prepareWorktree('/r', '/wt', 'task/x', 'reuse')
     expect(info).toEqual({ path: '/wt', branch: 'task/x', baseCommit: 'wt777', reused: true })
-    // No structural command was issued — the worktree was left untouched.
-    expect(exec.calls.some(a => a[0] === 'worktree' || a[0] === 'branch')).toBe(false)
+    expect(exec.calls.every(a => ['rev-parse', 'symbolic-ref'].includes(a[0]!) || a[1] === 'list')).toBe(true)
   })
 
-  it('prepareWorktree reuse (S14): a live worktree on a FOREIGN branch falls back to fresh preparation', async () => {
+  it('reuse recognizes a canonical workspace root alias without following a target symlink', async () => {
     const exec = scripted([
-      { match: a => a[0] === 'rev-parse' && a[1] === 'HEAD' && a.length === 2, result: ok('wt777\n') },
-      { match: a => a[0] === 'rev-parse' && a[1] === '--abbrev-ref', result: ok('main\n') },
-      // ...so the fresh path takes over: main HEAD, existing branch is reset, re-added.
-      { match: (a, o) => a[0] === 'rev-parse' && a[1] === 'HEAD' && o.cwd === '/r', result: ok('root999\n') },
-      { match: a => a[0] === 'show-ref', result: ok('refs/heads/task/x hash\n') },
-      { match: a => a[0] === 'worktree' && a[1] === 'remove', result: ok('') },
-      { match: a => a[0] === 'worktree' && a[1] === 'prune', result: ok('') },
-      { match: a => a[0] === 'branch' && a[1] === '-f', result: ok('') },
-      { match: a => a[0] === 'worktree' && a[1] === 'add', result: ok('') },
+      { match: a => a[1] === 'list', result: ok('worktree /canonical/r/.dsh-worktrees/task\0HEAD wt777\0branch refs/heads/task/x\0\0') },
+      { match: (a, o) => a[1] === '--show-toplevel' && o.cwd === '/alias/r', result: ok('/canonical/r\n') },
+      { match: a => a[1] === '--show-prefix', result: ok('\n') },
+      { match: (a, o) => a[1] === '--show-toplevel' && o.cwd !== '/alias/r', result: ok('/canonical/r/.dsh-worktrees/task\n') },
+      { match: a => a[1] === 'HEAD', result: ok('wt777\n') },
+      { match: a => a[0] === 'symbolic-ref', result: ok('refs/heads/task/x\n') },
+      { match: (a, o) => a.includes('--git-common-dir') && o.cwd === '/alias/r', result: ok('/canonical/r/.git\n') },
+      { match: (a, o) => a.includes('--git-common-dir') && o.cwd !== '/alias/r', result: ok('/canonical/r/.git\n') },
     ])
-    const info = await createGitFace(exec).prepareWorktree('/r', '/wt', 'task/x', 'reuse')
-    expect(info).toEqual({ path: '/wt', branch: 'task/x', baseCommit: 'root999' })
-    expect(info?.reused).toBeUndefined()
+    expect(await createGitFace(exec).prepareWorktree('/alias/r', '/alias/r/.dsh-worktrees/task', 'task/x', 'reuse'))
+      .toMatchObject({ reused: true, baseCommit: 'wt777' })
   })
 
-  it('prepareWorktree reuse falls back to a fresh preparation when no worktree is alive', async () => {
+  it.each([
+    ['foreign branch', 'worktree /wt\0HEAD wt777\0branch refs/heads/main\0\0'],
+    ['detached', 'worktree /wt\0HEAD wt777\0detached\0\0'],
+    ['missing', 'worktree /r\0HEAD abc123\0branch refs/heads/main\0\0'],
+    ['stale registration', 'worktree /wt\0HEAD wt777\0branch refs/heads/task/x\0prunable gitdir file points to non-existent location\0\0'],
+  ])('prepareWorktree reuse refuses %s without any mutations', async (_name, listed) => {
+    const exec = scripted([{ match: a => a[0] === 'worktree' && a[1] === 'list', result: ok(listed) }])
+    await expect(createGitFace(exec).prepareWorktree('/r', '/wt', 'task/x', 'reuse')).rejects.toMatchObject({ code: 'worktree-reuse-unavailable' })
+    expect(exec.calls).toEqual([['worktree', 'list', '--porcelain', '-z']])
+  })
+
+  it('prepareWorktree reuse refuses an unrelated checkout even with matching branch and HEAD', async () => {
     const exec = scripted([
-      // The reuse probe at the worktree path finds no live worktree...
-      { match: (a, o) => a[0] === 'rev-parse' && a[1] === 'HEAD' && o.cwd === '/wt', result: bad('not a git repository') },
-      // ...so the fresh path takes over: main HEAD, no such branch, create.
-      { match: (a, o) => a[0] === 'rev-parse' && a[1] === 'HEAD' && o.cwd === '/r', result: ok('root999\n') },
-      { match: a => a[0] === 'show-ref', result: bad('') },
-      { match: a => a[0] === 'worktree' && a[1] === 'add', result: ok('') },
+      { match: a => a[1] === 'list', result: ok('worktree /wt\0HEAD wt777\0branch refs/heads/task/x\0\0') },
+      { match: a => a[1] === '--show-toplevel', result: ok('/wt\n') },
+      { match: a => a[1] === 'HEAD', result: ok('wt777\n') },
+      { match: a => a[0] === 'symbolic-ref', result: ok('refs/heads/task/x\n') },
+      { match: (a, o) => a.includes('--git-common-dir') && o.cwd === '/r', result: ok('/r/.git\n') },
+      { match: (a, o) => a.includes('--git-common-dir') && o.cwd === '/wt', result: ok('/wt/.git\n') },
     ])
-    const info = await createGitFace(exec).prepareWorktree('/r', '/wt', 'task/x', 'reuse')
-    expect(info).toEqual({ path: '/wt', branch: 'task/x', baseCommit: 'root999' })
-    expect(info?.reused).toBeUndefined()
+    await expect(createGitFace(exec).prepareWorktree('/r', '/wt', 'task/x', 'reuse')).rejects.toMatchObject({ code: 'worktree-reuse-unavailable' })
+    expect(exec.calls.every(a => ['rev-parse', 'symbolic-ref'].includes(a[0]!) || a[1] === 'list')).toBe(true)
   })
 
   it('collect caps evidence: 50 commits / 100 dirty lines kept, totals preserved', async () => {

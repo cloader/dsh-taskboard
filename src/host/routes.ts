@@ -3,6 +3,7 @@ import { archiveTaskSessions } from './archive-sessions.ts'
 import { assertNotReferenced, dependenciesEnabled, dependencyError, gateEnabled, referencingTasks, validateDependencies } from '../shared/dependencies.ts'
 import { applyHumanWaitingPatch } from '../shared/human-wait.ts'
 import type { ExternalSyncService } from './external-sync.ts'
+import type { TeamCommand, TeamView } from '../shared/team.ts'
 import type { JiraConnectionService } from './jira-connection.ts'
 /**
  * /dsh-taskboard routes on the shared DSH webserver: a JSON API for the
@@ -84,6 +85,7 @@ export type RoutesWorkspaceFace = WorkspaceFace
 
 /** Options. */
 export interface TaskboardRoutesOptions {
+  team?: (cmd: TeamCommand) => Promise<TeamView>
   externalSync?: ExternalSyncService
   /** The Jira connection (site + credential); absent → 501 on the Jira routes. */
   jira?: JiraConnectionService
@@ -268,7 +270,7 @@ function num(body: Record<string, unknown>, key: string): number | undefined | n
 /** Find a live task INSIDE a mutator (R1: guards run on the fresh draft). */
 function liveTaskAt(ledger: TaskLedger, id: string): { index: number; task: TaskRecord } {
   const index = ledger.tasks.findIndex(t => t.id === id)
-  if (index < 0 || ledger.tasks[index]!.trashedAt !== undefined) throw new Error('Error: not_found: no such task')
+  if (index < 0 || ledger.tasks[index]!.trashedAt !== undefined || ledger.tasks[index]!.teamProjection) throw new Error('Error: not_found: no such task')
   return { index, task: ledger.tasks[index]! }
 }
 
@@ -338,7 +340,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
   }
 
   const broadcast = (change: { revision: number; kind: string; tasks: readonly TaskRecord[] }): void => {
-    const frame = `event: change\ndata: ${JSON.stringify({ revision: change.revision, kind: change.kind, tasks: change.tasks.map(summarize) })}\n\n`
+    const frame = `event: change\ndata: ${JSON.stringify({ revision: change.revision, kind: change.kind, tasks: change.tasks.filter(t => !t.teamProjection).map(summarize) })}\n\n`
     for (const res of subscribers) res.write(frame)
   }
   const unsubscribeBroadcast = store.subscribe(broadcast)
@@ -469,7 +471,8 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         if (pathname === `${ROUTE_PREFIX}/state`) {
           if (typeof store.syncFromDisk === 'function') await store.syncFromDisk()
           else await store.load()
-          const ledger = url.searchParams.get('view') === 'board' ? store.boardSnapshot() : store.snapshot()
+          const snapshot = url.searchParams.get('view') === 'board' ? store.boardSnapshot() : store.snapshot()
+          const ledger = { ...snapshot, tasks: snapshot.tasks.filter(t => !('teamProjection' in t && t.teamProjection)) }
           const excludeDone = url.searchParams.get('excludeDone') === 'true' || url.searchParams.get('excludeDone') === '1'
           const doneCount = ledger.tasks.filter(t => t.trashedAt === undefined && (t.status === 'done' || isArchivedAccepted(t))).length
           // Retain completed prerequisites so dependency indicators remain accurate
@@ -530,7 +533,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
               return
             }
             const task = store.get(diffMatch[1]!)
-            if (task === undefined) throw new Error('Error: not_found: no such task')
+            if (task === undefined || task.teamProjection) throw new Error('Error: not_found: no such task')
             const execution = task.executions.find(e => e.id === url.searchParams.get('execution'))
             if (execution === undefined) throw new Error('Error: not_found: no such execution')
             const commit = url.searchParams.get('commit')
@@ -623,7 +626,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           if (typeof store.syncFromDisk === 'function') await store.syncFromDisk()
           else await store.load()
           const task = store.get(taskMatch[1]!)
-          if (task === undefined) { const f = fail('not_found', 'no such task'); json(res, f.res, f.status); return }
+          if (task === undefined || task.teamProjection) { const f = fail('not_found', 'no such task'); json(res, f.res, f.status); return }
           json(res, { ok: true, value: task })
           return
         }
@@ -684,6 +687,28 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
       if (body === null) {
         const f = fail('invalid_input', 'body is not a JSON object')
         json(res, f.res, 400)
+        return
+      }
+
+      if (pathname === ROUTE_PREFIX + '/team') {
+        // Team administration is local only. Never expose Leader actions on the peer listener.
+        const peer = req.socket.remoteAddress
+        const host = req.headers.host ?? ''
+        const origin = req.headers.origin
+        const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(host)
+        if (!options.team || req.headers['x-dsh-team'] !== '1' || !localHost ||
+            !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') ||
+            (origin !== undefined && origin !== 'http://' + host && origin !== 'https://' + host)) {
+          json(res, fail('invalid_input', 'local_only').res, 403)
+          return
+        }
+        try {
+          const value = await options.team(body as TeamCommand)
+          json(res, { ok: true, value })
+        } catch (error) {
+          const message = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : 'team_request_failed'
+          json(res, fail('invalid_input', message).res, 400)
+        }
         return
       }
 
@@ -886,7 +911,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         const action = actionMatch[2]!
         try {
           const task = store.get(id)
-          if (task === undefined) throw new Error('Error: not_found: no such task')
+          if (task === undefined || task.teamProjection) throw new Error('Error: not_found: no such task')
           if (action === 'archive-sessions') {
             if (task.trashedAt !== undefined || task.status !== 'archived') throw new Error('Error: invalid_transition: only archived live tasks can retry session archiving')
             const result = await archiveTaskSessions(task, workspaces.archiveSession)
@@ -1530,7 +1555,9 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
                 throw new Error('Error: invalid_input: 有任务正在执行，不能整册替换（请先取消或等待结束）')
               }
               replacedTotal = ledger.tasks.length
-              ledger.tasks = structuredClone(imported)
+              const projections = ledger.tasks.filter(t => t.teamProjection)
+              const projectionIds = new Set(projections.map(t => t.id))
+              ledger.tasks = [...structuredClone(imported.filter(t => !projectionIds.has(t.id))), ...projections]
               if (plan.externalSync !== undefined) ledger.externalSync = structuredClone(plan.externalSync)
               else delete ledger.externalSync
               // Replace is a whole-ledger swap (0.5.0): board settings ride
@@ -1553,6 +1580,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
               // S6: merging over a task whose execution is live would orphan
               // that run the same way — refuse the overwrite.
               const existing = byId.get(task.id)
+              if (existing?.teamProjection) throw new Error('Error: invalid_input: team_projection_restricted')
               if (existing !== undefined && existing.executions.some(e => e.outcome === 'running')) {
                 throw new Error(`Error: invalid_input: 任务 ${task.id} 正在执行，不能被导入覆盖`)
               }

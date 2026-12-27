@@ -114,6 +114,45 @@ const workspaces = {
 }
 
 describe('ExecutionService', () => {
+  it('admits a team projection once through the runner-only entry', async () => {
+    const store = await storeWith(task({ teamProjection: true }), task({ id: 'ordinary' }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, setPermission: () => {} })
+    try {
+      for (const trigger of ['manual', 'scheduled', 'comment'] as const) {
+        expect(await svc.run('t-run', trigger)).toEqual({ ok: false, error: 'team_projection_restricted' })
+      }
+      expect(await svc.runTeamProjection('ordinary')).toMatchObject({ ok: false })
+      expect(await svc.runTeamProjection('t-run')).toMatchObject({ ok: true })
+      agents.idle()
+      await waitFor(() => store.get('t-run')?.executions[0]?.outcome === 'succeeded')
+      expect(await svc.runTeamProjection('t-run')).toMatchObject({ ok: false })
+      expect(agents.created).toHaveLength(1)
+    } finally { svc.dispose() }
+  })
+
+  it('keeps another host team execution uncertain during reconciliation', async () => {
+    const store = await storeWith(task({ teamProjection: true, status: 'in_progress',
+      executions: [{ id: 'other-host', sessionId: 'other-session', trigger: 'manual', outcome: 'running' }] }))
+    const svc = new ExecutionService({ store, agents: fakeAgents(), workspaces, events: fakeEvents(), now: () => 1_000 })
+    try {
+      await svc.reconcile()
+      expect(store.get('t-run')).toMatchObject({ status: 'in_progress', executions: [{ outcome: 'running' }] })
+    } finally { svc.dispose() }
+  })
+
+  it('stops a team projection when the local session permission cannot be applied', async () => {
+    const store = await storeWith(task({ teamProjection: true }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000,
+      setPermission: () => { throw new Error('permission unavailable') } })
+    try {
+      expect(await svc.runTeamProjection('t-run')).toEqual({ ok: false, error: 'Could not apply local team execution permission' })
+      expect(agents.followups).toHaveLength(0)
+      expect(store.get('t-run')?.executions[0]?.outcome).toBe('failed')
+    } finally { svc.dispose() }
+  })
+
   it.each(['manual', 'scheduled', 'comment'] as const)('skips the %s dependency gate when dependencies are disabled', async trigger => {
     const store = await storeWith(task({ id: 't-prior' }), task({ blockedBy: ['t-prior'], ...(trigger === 'comment' ? { status: 'in_review' as const } : {}) }))
     await store.mutate('settings-updated', ledger => { ledger.settings = { dependenciesEnabled: false }; return [] })
@@ -1042,7 +1081,7 @@ function fakeGit(behavior: {
     dirtyLines: async () => [],
     isAncestor: async () => false,
     merge: async () => {},
-    removeWorktree: async () => 'removed' as const,
+    removeWorktree: async (_root: string, _path: string) => 'removed' as const,
     deleteBranch: async () => {},
     showCommit: async () => undefined,
     showPathDiff: async () => undefined,
@@ -1212,7 +1251,7 @@ describe('ExecutionService worktree isolation', () => {
       detect: true,
       prepare: { path: '/proj/a/.dsh-worktrees/t-run', branch: 'task/Fix+t-run', baseCommit: 'old555', reused: true },
     })
-    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git })
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git, scanner: fakeScanner([]) })
 
     const result = await svc.run('t-run', 'manual', { reuseWorktree: true })
     expect(result.ok).toBe(true)
@@ -1230,6 +1269,84 @@ describe('ExecutionService worktree isolation', () => {
     // Baseline is the worktree's own HEAD (evidence = this run's new commits).
     const execution = store.get('t-run')!.executions[0]!
     expect(execution.baseCommit).toBe('old555')
+  })
+
+  it.each(['preset', 'agent'])('reuse startup %s failure preserves the existing worktree and review status', async failure => {
+    const store = await storeWith(task({ isolation: 'worktree', branch: 'task/x', status: 'in_review' }))
+    const git = fakeGit({ detect: true, prepare: { path: MIRROR, branch: 'task/x', baseCommit: 'kept', reused: true } })
+    const removed: string[] = []
+    git.removeWorktree = async (_root, path) => { removed.push(path); return 'removed' }
+    const agents = fakeAgents()
+    if (failure === 'agent') agents.create = async () => { throw new Error('agent startup failed') }
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git,
+      scanner: fakeScanner([]),
+      ...(failure === 'preset' ? { composeAgent: async () => { throw new Error('missing preset') } } : {}),
+    })
+    try {
+      expect((await svc.run('t-run', 'manual', { reuseWorktree: true })).ok).toBe(false)
+      expect(removed).toEqual([])
+      expect(agents.followups).toEqual([])
+      const t = store.get('t-run')!
+      expect(t.status).toBe('in_review')
+      expect(t.claimedBy).toBeUndefined()
+      expect(t.executions[0]!.outcome).toBe('failed')
+    } finally { svc.dispose() }
+  })
+
+  it('cancelled reuse startup preserves the prior review card and worktree, blocks racing retry', async () => {
+    const store = await storeWith(task({ isolation: 'worktree', branch: 'task/x', status: 'in_review' }))
+    const git = fakeGit({ detect: true, prepare: { path: MIRROR, branch: 'task/x', baseCommit: 'kept', reused: true } })
+    const removed: string[] = []
+    git.removeWorktree = async (_root, path) => { removed.push(path); return 'removed' }
+    const agents = fakeAgents()
+    const originalCreate = agents.create
+    let release!: () => void
+    let entered = false
+    const gate = new Promise<void>(resolve => { release = resolve })
+    agents.create = async options => { entered = true; await gate; return originalCreate(options) }
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git, scanner: fakeScanner([]) })
+    const pending = svc.run('t-run', 'manual', { reuseWorktree: true })
+    try {
+      await waitFor(() => entered)
+      expect((await svc.cancel('t-run')).ok).toBe(true)
+      expect((await svc.run('t-run', 'manual', { reuseWorktree: true })).ok).toBe(false)
+      release()
+      expect((await pending).ok).toBe(false)
+      expect(removed).toEqual([])
+      expect(agents.followups).toEqual([])
+      expect(store.get('t-run')).toMatchObject({ status: 'in_review', executions: [{ outcome: 'cancelled' }] })
+      expect(store.get('t-run')!.claimedBy).toBeUndefined()
+    } finally { release(); svc.dispose() }
+  })
+
+  it('fresh startup failure still removes this run’s newly created worktree', async () => {
+    const store = await storeWith(task({ isolation: 'worktree' }))
+    const git = fakeGit({ detect: true, prepare: { path: MIRROR, branch: 'task/x', baseCommit: 'new' } })
+    const removed: string[] = []
+    git.removeWorktree = async (_root, path) => { removed.push(path); return 'removed' }
+    const svc = new ExecutionService({ store, agents: fakeAgents(), workspaces, events: fakeEvents(), now: () => 1_000, git,
+      scanner: fakeScanner([]), composeAgent: async () => { throw new Error('missing preset') },
+    })
+    try {
+      expect((await svc.run('t-run', 'manual')).ok).toBe(false)
+      expect(removed).toEqual([MIRROR])
+      expect(store.get('t-run')!.status).toBe('todo')
+    } finally { svc.dispose() }
+  })
+
+  it('reuse refusal cannot retry fresh, run in main, or leave the card claimed', async () => {
+    const store = await storeWith(task({ isolation: 'worktree', status: 'in_review', branch: 'task/x' }))
+    const agents = fakeAgents()
+    const git = fakeGit({ detect: true })
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git, scanner: fakeScanner([]) })
+    try {
+      const result = await svc.run('t-run', 'manual', { reuseWorktree: true })
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('无法安全续跑') })
+      expect(git.prepareCalls.map(c => c.mode)).toEqual(['reuse'])
+      expect(agents.created).toEqual([])
+      expect(store.get('t-run')).toMatchObject({ status: 'in_review', executions: [{ outcome: 'failed', isolation: 'worktree' }] })
+      expect(store.get('t-run')!.claimedBy).toBeUndefined()
+    } finally { svc.dispose() }
   })
 
   it('turn failure on an isolated run still records the worktree evidence', async () => {
@@ -1614,7 +1731,7 @@ function fakeMirrorGit(opts: {
     },
     isAncestor: async () => false,
     merge: async () => {},
-    removeWorktree: async () => 'removed' as const,
+    removeWorktree: async (_root: string, _path: string) => 'removed' as const,
     deleteBranch: async () => {},
     dirtyLines: async () => [],
     showCommit: async () => undefined,
@@ -1742,6 +1859,21 @@ describe('ExecutionService multi-repo mirror (0.6.3)', () => {
     expect(execution.isolation).toBe('none')
     expect(execution.isolationNote).toContain('镜像上限')
     expect(git.prepareCalls).toHaveLength(0)
+  })
+
+  it('a nested reuse refusal stops the whole run without cleaning the verified root', async () => {
+    const store = await storeWith(task({ isolation: 'worktree', branch: 'task/x' }))
+    const agents = fakeAgents()
+    const git = fakeMirrorGit({ prepare: (_root, path, branch) => path === MIRROR ? { path, branch, baseCommit: 'kept', reused: true } : undefined })
+    const removed: string[] = []
+    git.removeWorktree = async (_root, path) => { removed.push(path); return 'removed' as const }
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git, scanner: fakeScanner(['sub']) })
+    try {
+      expect((await svc.run('t-run', 'manual', { reuseWorktree: true })).ok).toBe(false)
+      expect(git.prepareCalls.map(c => c.mode)).toEqual(['reuse', 'reuse'])
+      expect(agents.created).toEqual([])
+      expect(removed).toEqual([])
+    } finally { svc.dispose() }
   })
 
   it('续跑 across the mirror: reuse mode per repo, resume wording in the framing', async () => {
@@ -2045,6 +2177,22 @@ describe('comment wake (issue #51 Plan A)', () => {
     } finally { svc.dispose() }
   })
 
+  it('failed review wake keeps comments pending and the card in review', async () => {
+    const store = await storeWith(reviewTask({ isolation: 'worktree', branch: 'task/x' }))
+    const agents = fakeAgents()
+    const git = fakeGit({ detect: true })
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git, scanner: fakeScanner([]) })
+    try {
+      expect((await svc.deliverComments('t-review')).ok).toBe(false)
+      const t = store.get('t-review')!
+      expect(t.status).toBe('in_review')
+      expect(t.claimedBy).toBeUndefined()
+      expect(t.comments.find(c => c.id === 'c1')!.deliveredAt).toBeUndefined()
+      expect(t.comments.find(c => c.id === 'c3')!.deliveredAt).toBeUndefined()
+      expect(agents.followups).toEqual([])
+    } finally { svc.dispose() }
+  })
+
   it('forces worktree reuse semantics on the wake run (the comments review previous work)', async () => {
     const isolated = reviewTask({
       isolation: 'worktree' as const,
@@ -2052,8 +2200,8 @@ describe('comment wake (issue #51 Plan A)', () => {
     })
     const store = await storeWith(isolated)
     const agents = fakeAgents()
-    const git = fakeGit({ detect: true, prepare: { path: '/proj/a/.dsh-worktrees/review', branch: 'task/review-me', baseCommit: 'b1' } })
-    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git })
+    const git = fakeGit({ detect: true, prepare: { path: '/proj/a/.dsh-worktrees/review', branch: 'task/review-me', baseCommit: 'b1', reused: true } })
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, git, scanner: fakeScanner([]) })
     try {
       const result = await svc.deliverComments('t-review')
       expect(result.ok).toBe(true)

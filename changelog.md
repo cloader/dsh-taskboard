@@ -1,5 +1,27 @@
 # 更新日志 / Changelog
 
+### 0.11.0 — 2026-12-27
+
+- **团队协作看板**。Leader 可向成员专属区或全局共享区发布任务。成员绑定本地项目后认领并执行，执行报告、评论和清单进度会同步给 Leader，由 Leader 验收或退回。感谢 [@Fnckerpoi](https://github.com/Fnckerpoi) 在 [PR #136](https://github.com/cloader/dsh-taskboard/pull/136) 中贡献 Server/Client 团队协作功能。
+- **一键创建团队**。Leader 确认预选的局域网网卡后即可建队并复制邀请。插件自动生成并复用自签名证书，从 8443 到 8453 选择可用端口。高级设置保留固定端口和自定义 PEM 证书选项。
+- **粘贴邀请加入**。成员粘贴完整邀请后即可预览团队名称、服务地址和 SHA-256 指纹。点击「一键申请加入」后，客户端核对证书指纹，匹配后才发送申请。双方核对配对码后，由 Leader 批准加入。
+- **升级提示**。更新插件后请重启 `dsh web` 并刷新浏览器，让后台加载新的团队接口。
+
+- **Worktree 续跑安全**：任一原工作区缺失、游离 HEAD、分支或仓库不匹配时拒绝续跑，不重建、不重置、不降级；多仓库镜像必须完整验证。启动失败或取消仅回收本轮新建的工作区，保留复用的提交和未提交修改；待验收留言唤醒失败仍保留待验收状态及未投递留言。
+
+- **回归验证**。Windows 上使用 Node.js 24.24.0 通过 936 项测试、类型检查和构建。本机 HTTPS 回环测试覆盖指纹不匹配拦截、重复申请去重、配对码核对和审批。此前的 Worktree 修复已通过真实 Git 端到端测试，并在 DSH 0.3.0-rc.4 Linux 宿主上使用本地确定性模型验证了两条数据丢失路径的修复、带未提交修改的工作区续跑和留言重试。
+
+**English**
+
+- **Team boards**. Leaders can publish tasks to individual members or a shared space. Members map projects to local workspaces, claim tasks and run them. Reports, comments and checklist progress sync back to the Leader for acceptance or revision. Thanks to [@Fnckerpoi](https://github.com/Fnckerpoi) for contributing Server/Client collaboration in [PR #136](https://github.com/cloader/dsh-taskboard/pull/136).
+- **One-click team creation**. Leaders can confirm the suggested LAN adapter, create a team and copy an invitation. Taskboard generates and reuses a self-signed certificate and selects an available port from 8443 through 8453. Advanced settings still support a fixed port and custom PEM files.
+- **Join by invitation**. Paste the full invitation to preview the team name, HTTPS address and SHA-256 fingerprint. Click Apply to join. The client sends the application only if the certificate fingerprint matches. Both parties compare the pairing code before the Leader approves the request.
+- **After upgrading**, restart `dsh web` and refresh the browser so the host loads the new team API.
+
+- **Safe Worktree reuse**: refuse continuation when an original checkout is missing, detached, on another branch/repository or cannot be verified across the mirror. Never recreate, reset, or fall back to the original workspace. Failed/cancelled startup cleans only newly created checkouts; reused commits and local changes survive. Failed review comment wakes keep review status and pending comments.
+
+- **Regression coverage**. All 936 tests, type checking and the build passed on Windows with Node.js 24.24.0. HTTPS loopback tests covered fingerprint mismatches, duplicate applications, pairing codes and approval. Earlier Worktree fixes passed end-to-end tests with Git. A DSH 0.3.0-rc.4 Linux host with a deterministic local model verified both data-loss fixes, continuation with uncommitted changes and comment retries.
+
 ### 0.10.9
 
 - **工作区枚举**（[#133](https://github.com/cloader/dsh-taskboard/issues/133)）：按工作区限制探测时间，共享并发请求，保留已确认的 Git 信息。超时或失败会显示提示，迟到的扫描结果不会覆盖新缓存。

@@ -14,7 +14,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 - **Archive sessions, archive tasks (0.10.6)**: archiving a session in the DSH session list (including bulk workspace archive) moves the task currently pointing at that session to archived when it is in review, done or canceled. An in-review task is treated as accepted (a system-comment marker shows "Accepted" on archived cards/details, satisfies dependents and counts toward completion statistics); linked Jira issues are written back first, and a failed write leaves the task in review with a warning. Backlog, todo and in-progress tasks stay put, and restoring a session does not restore its task.
 - **10 `taskboard_*` agent tools** plus code-level protocol gates: agents can never move a task to *done*, held tasks cannot be snatched away, cross-project claims are rejected
 - **Execution**: manual, one-shot scheduled, or host-side periodic cron runs (keep running when the browser closes); scheduled tasks can reuse an existing session in the selected project; periodic tasks can return to todo each round or keep a review record while creating the next todo card
-- **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); non-git projects fall back automatically
+- **Git worktree isolation**: each run works on its own worktree + dedicated task branch, one-click merge at acceptance; parallel multi-repo workspaces are mirrored whole (0.6.3); fresh runs in non-git projects fall back automatically
 - **Efficient acceptance**: DoD acceptance checklists (agent checks items off with evidence), structured execution reports (summary / changed files / checks / artifacts / risks), in-board diff viewer
 - **Lightweight large boards (0.10.8)**: load only the fields needed to display cards and fetch full task details on demand; live updates, dependencies, archived acceptance, and complete exports remain intact.
 - **Live board**: SSE real-time refresh, five-column flow, persisted filters & sorting, JSON import/export and task templates; ledger changes written by other processes through `TaskStore` sync without restarting DSH (0.10.4)
@@ -47,7 +47,7 @@ A **task board plugin for DeepSeek Harness**: humans create cards, agents claim 
 | --- | --- | --- |
 | DeepSeek Harness | ≥ 0.2.2-rc.3 | Compatibility declared through `engines.dsh`; requires official panel support and the web profile |
 | Node.js | ≥ 24.9.0 | Plugin runtime; ≥ 24.12.0 recommended for local development and source builds |
-| git | optional | Required for worktree isolation; falls back to running in place when missing |
+| git | optional | Required for worktree isolation; fresh runs fall back to running in place when missing |
 
 > **Panel requirement from 0.9.8**: DSH manages the board entry and page through its official panels. Upgrade older DSH installations before updating the plugin.
 
@@ -163,11 +163,31 @@ Available in any session. Project boundary: only sessions belonging to the task'
 - Agents can report or clear waits with `taskboard_update` using `waitingForHuman` and `waitingReason`. Describe the action needed without entering credentials. JSON backups preserve these fields; HTTP updates accept `waitingForHuman: null` to restore automatic recognition.
 - Review/done cards summarize the latest execution. Details foreground its report and acceptance checklist, with earlier reports in history. Verification notes are reported evidence, not a guarantee of success; some tasks require no file changes.
 
+### Team collaboration (optional)
+
+1. Open Team → Service and connection → Server. Check the team name and selected LAN adapter, then click Create team. Taskboard generates a self-signed certificate and selects an available HTTPS port from 8443 through 8453. Choose an adapter that members can reach or enter a local IPv4 address manually. LAN discovery is opt-in.
+2. Once online, copy the invitation from the setup page or Member management and share it through a trusted channel. Members select Client and paste the full invitation into the team invitation field. Check the team name and address, edit the suggested nickname and device name if needed, then click Apply to join. The client verifies the SHA-256 certificate fingerprint before sending the application. Both parties compare the pairing code before the Leader approves the request.
+3. Publish tasks in a member's private space or the shared space. Members bind the task's project key to a local DSH workspace and claim or execute the task. Automatic execution requires a local opt-in per binding. Unassigned shared tasks are claimed manually.
+4. The Client reports results, comments and checklist progress. The Leader accepts or returns the delivery. Reconnection preserves an authorized identity, and a local journal retries pending reports.
+
+The client parses pasted invitations locally. If the fingerprint differs, check with the Leader and request a fresh invitation. Without an invitation, enter the HTTPS address or discover the service if enabled, then verify the fingerprint manually before connecting and applying.
+
+Team tasks sync reports, comments, and checklists. Image attachments and session contents remain on their devices. The server uses IPv4, and discovery is limited to LANs that support mDNS.
+
+Keep `dsh-taskboard-team.json.tls` in the DSH data directory private. It holds the generated certificate and private key. The service reuses the certificate across restarts, renames and adapter changes. It generates a new one when you restart or save settings after the one-year certificate expires. Resend the invitation if the address or fingerprint changes. A new fingerprint requires members to verify it and apply again.
+
+Advanced settings let you specify a fixed port or supply a custom PEM certificate and key. Existing custom certificates remain in use. To generate your own PEM files on Unix, run the following command.
+
+```sh
+umask 077
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=dsh-taskboard-team' -keyout team-key.pem -out team-cert.pem
+```
+
 ## Safety
 
 - **Acceptance authority belongs to humans**: agent calls moving a task to *done* are rejected by the code-level protocol gate (a prompt suggestion, not); held tasks cannot be preempted; cross-project claims are rejected.
 - **Worktree isolation is a convention, not a sandbox**: execution sessions have full tool permissions; isolation relies on the branch convention and is unsuitable for untrusted code.
-- **Local data**: the ledger, templates, and image attachments remain local, and Board Settings can migrate their data directory; nothing is sent anywhere and no tokens / API keys are required.
+- **Data scope**: the personal ledger, templates, and image attachments stay on the device. Team mode syncs team tasks and submitted execution information with the configured team server.
 
 ## Configuration & Data
 
@@ -209,7 +229,7 @@ Yes. Scheduling lives in the host process and is browser-independent; missed win
 By default, the system retains this round for review and creates the next todo card. In the task form, choose **Return to todo** instead to reuse the card at the next cron window. Both policies are host-enforced; existing cron tasks without an explicit setting use the default create-successor behavior too.
 
 **My project isn't a git repo — does it still work?**
-Yes. Worktree isolation degrades automatically to in-place execution with the reason recorded in the execution history; everything else is unaffected.
+Yes. Fresh worktree runs may fall back to in-place execution with the reason recorded in the execution history. Reuse-runs and isolated comment wakes fail closed if the original registered worktree, branch or whole mirror cannot be verified. They never reset a branch or fall back to the main checkout. Failed or cancelled startup cleans up only worktrees created in that startup; reused checkouts remain intact.
 
 **How do multiple projects cooperate?**
 Tasks attach to projects (= DSH workspaces). Claiming validates session ownership: only sessions inside the task's project can claim/execute it — no cross-project snatching.
@@ -261,6 +281,16 @@ ZenTao and TAPD credentials remain in the host-only plaintext `dsh-taskboard-ext
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.11.0
+
+- **Team boards**. Leaders can publish tasks to individual members or a shared space. Members map projects to local workspaces, claim tasks and run them. Reports, comments and checklist progress sync back to the Leader for acceptance or revision. Thanks to [@Fnckerpoi](https://github.com/Fnckerpoi) for contributing Server/Client collaboration in [PR #136](https://github.com/cloader/dsh-taskboard/pull/136).
+- **One-click team creation**. Leaders can confirm the suggested LAN adapter, create a team and copy an invitation. Taskboard generates and reuses a self-signed certificate and selects an available port from 8443 through 8453. Advanced settings still support a fixed port and custom PEM files.
+- **Join by invitation**. Paste the full invitation to preview the team name, HTTPS address and SHA-256 fingerprint. Click Apply to join. The client sends the application only if the certificate fingerprint matches. Both parties compare the pairing code before the Leader approves the request.
+- **After upgrading**, restart `dsh web` and refresh the browser so the host loads the new team API.
+- **Safe continuation**: refuse reuse if a worktree is missing, detached, on the wrong branch or repository, or cannot be verified across the mirror. Never reset the branch or fall back to the original workspace.
+- **Startup rollback protection**: a failed or canceled startup cleans only newly created worktrees; reused commits and uncommitted changes survive. Failed review wakes retain review status and pending comments.
+- **Testing**. All 936 tests, type checking and the build passed on Windows with Node.js 24.24.0. HTTPS loopback tests covered invitations and approvals. Earlier Worktree fixes passed end-to-end tests with Git. A DSH 0.3.0-rc.4 Linux host with a deterministic local model verified both data-loss fixes.
 
 ### 0.10.9
 
