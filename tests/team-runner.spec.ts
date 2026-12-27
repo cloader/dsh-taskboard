@@ -76,8 +76,10 @@ describe('TeamRunner', () => {
     const viewFile = join(dir, 'view.json')
     const callsFile = join(dir, 'calls')
     await writeFile(viewFile, JSON.stringify(snapshot()))
-    const runnerModule = pathToFileURL(join(process.cwd(), 'src/host/team-runner.ts')).href
-    const storeModule = pathToFileURL(join(process.cwd(), 'src/host/store.ts')).href
+    // Exercise the same compiled host modules shipped by the plugin. Native
+    // TypeScript transform flags vary across Node 24/26. CI builds before tests.
+    const runnerModule = pathToFileURL(join(process.cwd(), 'lib/host/team-runner.js')).href
+    const storeModule = pathToFileURL(join(process.cwd(), 'lib/host/store.js')).href
     const source = [
       'import { readFile, appendFile } from \'node:fs/promises\';',
       `import { TeamRunner } from ${JSON.stringify(runnerModule)};`,
@@ -90,7 +92,7 @@ describe('TeamRunner', () => {
       'await runner.start(view, \'t\');',
     ].join('\n')
     const child = () => new Promise<void>((resolve, reject) => {
-      const proc = spawn(process.execPath, ['--experimental-transform-types', '--input-type=module', '-e', source,
+      const proc = spawn(process.execPath, ['--input-type=module', '-e', source,
         options.file, options.store.location(), viewFile, callsFile], { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] })
       let errors = ''
       proc.stderr.on('data', chunk => { errors += String(chunk) })
