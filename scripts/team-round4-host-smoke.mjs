@@ -281,7 +281,8 @@ try {
   assert.equal(Buffer.from(firstDownload.base64,'base64').length,1024*1024)
   const exportA=(await A.team('export',{ids:[card.id,attachCards[0].id],format:'json'})).value
   assert.equal(exportA.count,2);assert.ok(!exportA.content.includes('base64'))
-  assert.equal((await B.team('export',{ids:[attachCards[0].id],format:'json'},true)).ok,false)
+  const exportB=await B.team('export',{ids:[attachCards[0].id],format:'json'})
+  assert.equal(exportB.value.count,0);assert.deepEqual(JSON.parse(exportB.value.content),[])
   pass('496-card real reconnect with six 1MiB attachments: metadata-only full, authorized body retrieval and scoped export',{fullBytes:full.size,attachmentBytes:6*1024*1024})
   // Switch actual Leader to direct HTTPS on the same port; member clients use
   // trusted certificate rather than any security bypass.
