@@ -41,6 +41,7 @@ export type TeamRequest = {
 
 export type TeamBinding = { space: string; projectKey: string; workspaceId: string; automatic: boolean }
 export type TeamEndpoint = { name: string; endpoint: string; proof: string; serverId: string }
+export type TeamInterface = { name: string; address: string; private: boolean }
 
 export type TeamView = {
   mode: 'local' | 'server' | 'client'
@@ -57,6 +58,9 @@ export type TeamView = {
   error?: string
   pending: number
   servers?: { name: string; endpoint: string; proof: string }[]
+  interfaces?: TeamInterface[]
+  managedCertificate?: boolean
+  certificateExpiresAt?: number
   proof?: string
   host?: string
   port?: number

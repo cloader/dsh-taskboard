@@ -7,6 +7,7 @@ import type { JiraCredentialStore } from './jira-credentials.ts'
 import { TeamLedger, display, readState, saveState } from './team-ledger.ts'
 import { TeamRunner } from './team-runner.ts'
 import { advertise, discover } from './team-discovery.ts'
+import { managedCertificate, teamInterfaces } from './team-setup.ts'
 import { contact, fingerprint, parseEndpoint, serveTeam } from './team-wire.ts'
 
 type Options = {
@@ -34,6 +35,7 @@ export class TeamService {
   private closed = false
   private lane = Promise.resolve()
   private warning?: string
+  private certificateExpiresAt?: number
   private secret?: string
   private cache?: TeamView
 
@@ -56,6 +58,7 @@ export class TeamService {
     this.listener?.closeAllConnections()
     this.listener = undefined
     this.ledger = undefined
+    this.certificateExpiresAt = undefined
     this.secret = undefined
     this.cache = undefined
   }
@@ -66,22 +69,38 @@ export class TeamService {
     this.runner.dispose()
   }
 
-  private async activate(c: Settings): Promise<void> {
+  private async activate(c: Settings, automaticPort = false): Promise<void> {
     this.warning = undefined
     if (c.mode === 'local') return
     if (c.mode === 'server') {
-      const [cert, key] = await Promise.all([readFile(c.certificate!), readFile(c.key!)])
+      const [cert, key] = c.certificate && c.key
+        ? await Promise.all([readFile(c.certificate), readFile(c.key)])
+        : await managedCertificate(this.options.file + '.tls', c.host!)
       const leaf = new X509Certificate(cert)
       if (Date.parse(leaf.validTo) <= Date.now() || Date.parse(leaf.validFrom) > Date.now()) throw new Error('certificate_expired')
       c.proof = fingerprint(leaf.fingerprint256)
       const ledger = new TeamLedger(this.options.file + '.board', c.serverId)
       await ledger.perform({ op: 'snapshot' })
       if (this.closed) throw new Error('disposed')
-      this.listener = await serveTeam(c.host!, c.port!, cert, key, async (secret, cmd) => {
+      const handle: Parameters<typeof serveTeam>[4] = async (secret, cmd) => {
         if (this.ledger !== ledger || !peerOps.has(cmd.op)) throw new Error('unauthorized')
         const result = await ledger.perform(cmd, secret)
         return { ...result, name: c.name, endpoint: c.endpoint }
-      })
+      }
+      for (;;) {
+        try {
+          this.listener = await serveTeam(c.host!, c.port!, cert, key, handle)
+          break
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code === 'EADDRNOTAVAIL') throw new Error('team_address_unavailable')
+          if (code !== 'EADDRINUSE') throw error
+          if (!automaticPort || c.port! >= 8453) throw new Error('team_port_in_use')
+          c.port = c.port! + 1
+        }
+      }
+      c.endpoint = 'https://' + c.host + ':' + c.port
+      this.certificateExpiresAt = Date.parse(leaf.validTo)
       this.ledger = ledger
       if (c.discoverable) {
         try { this.stopPublishing = await advertise({ serverId: c.serverId, name: c.name, endpoint: c.endpoint, proof: c.proof }) }
@@ -125,13 +144,14 @@ export class TeamService {
       if (this.runner.pending()) throw new Error('team_execution_pending')
     }
     if (cmd.mode === 'server') {
-      if (!isIPv4(cmd.host ?? '') || cmd.host === '0.0.0.0' || !Number.isInteger(cmd.port) || cmd.port! < 1024 || cmd.port! > 65535) throw new Error('invalid_team_address')
+      const port = cmd.port ?? 8443
+      if (!isIPv4(cmd.host ?? '') || cmd.host === '0.0.0.0' || !Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('invalid_team_address')
+      if (!!cmd.certificate !== !!cmd.key) throw new Error('certificate_and_key_required')
       const certificate = cmd.certificate || old.certificate
       const key = cmd.key || old.key
-      if (!certificate || !key || certificate === key) throw new Error('certificate_and_key_required')
+      if (certificate && certificate === key) throw new Error('certificate_and_key_required')
       Object.assign(c, { mode: 'server', serverId: old.mode === 'server' ? old.serverId : await this.serverIdentity(),
-        host: cmd.host, port: cmd.port, name: display(cmd.name), certificate, key,
-        endpoint: 'https://' + cmd.host + ':' + cmd.port, discoverable: cmd.discoverable === true })
+        host: cmd.host, port, name: display(cmd.name), certificate, key, discoverable: cmd.discoverable === true })
     } else if (cmd.mode === 'client') {
       c.mode = 'client'
       c.endpoint = parseEndpoint(cmd.endpoint ?? '').origin
@@ -144,7 +164,7 @@ export class TeamService {
     } else if (cmd.mode !== 'local') throw new Error('invalid_mode')
     this.stop()
     try {
-      await this.activate(c)
+      await this.activate(c, cmd.port === undefined)
       await saveState(this.options.file, c)
       this.config = c
     } catch (error) {
@@ -180,9 +200,12 @@ export class TeamService {
 
   private async snapshot(): Promise<TeamView> {
     const c = this.config
-    if (c.mode === 'server' && this.ledger) {
-      const view = await this.ledger.perform({ op: 'snapshot' })
-      return { ...view, name: c.name, endpoint: c.endpoint, host: c.host, port: c.port, proof: c.proof, discoverable: !!this.stopPublishing, error: this.warning }
+    if (c.mode === 'server') {
+      const view = this.ledger ? await this.ledger.perform({ op: 'snapshot' }) : {
+        mode: c.mode, serverId: c.serverId, online: false, identity: '', members: [], requests: [], tasks: [], bindings: [], pending: 0,
+      }
+      return { ...view, name: c.name, endpoint: c.endpoint, host: c.host, port: c.port, proof: c.proof, discoverable: !!this.stopPublishing,
+        managedCertificate: !c.certificate, certificateExpiresAt: this.certificateExpiresAt, error: this.warning }
     }
     let error = this.warning
     if (c.mode === 'client') {
@@ -202,7 +225,8 @@ export class TeamService {
   command(cmd: TeamCommand): Promise<TeamView> {
     const result = this.lane.then(() => this.dispatch(cmd))
     this.lane = result.then(() => {}, () => {})
-    return result
+    // Only the loopback DSH panel receives local network information, never team peers.
+    return result.then(view => ({ ...view, interfaces: teamInterfaces() }))
   }
 
   private async dispatch(cmd: TeamCommand): Promise<TeamView> {

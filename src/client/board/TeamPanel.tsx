@@ -48,13 +48,23 @@ function Pages<T>({ rows, render }: { rows: T[]; render: (items: T[]) => ReactNo
   </>
 }
 
+const setupErrors: Record<string, string> = {
+  team_port_in_use: '端口已被占用，请在高级设置中指定其他端口。',
+  team_address_unavailable: '当前网卡地址不可用，请刷新并重新选择。',
+  invalid_team_address: '请使用本机 IPv4 地址，端口范围为 1024 至 65535。',
+  certificate_and_key_required: '请同时填写证书和私钥的文件路径，或同时留空。',
+  certificate_expired: '证书已过期或尚未生效，请检查系统时间或更换证书。',
+  discovery_failed: '局域网发现不可用，成员仍可使用邀请中的地址连接。',
+  team_start_failed: '上次启动失败，请检查网卡、端口和证书后重新保存。',
+}
+
 async function request(command: TeamCommand) {
   const response = await fetch('/dsh-taskboard/team', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-dsh-team': '1' },
     body: JSON.stringify(command), signal: AbortSignal.timeout(30_000),
   })
   const result = await response.json() as { ok: true; value: TeamView } | { ok: false; error: { code: string; message: string } }
-  if (!result.ok) throw new Error([result.error?.code, result.error?.message].filter(Boolean).join(' · ') || '请求失败')
+  if (!result.ok) throw new Error(setupErrors[result.error?.message] || [result.error?.code, result.error?.message].filter(Boolean).join(' · ') || '请求失败')
   if (!response.ok || !result.value) throw new Error('团队服务响应异常')
   return result.value
 }
@@ -82,7 +92,7 @@ export function TeamPanel({ workspaces, onClose }: Props) {
       if (command.op === 'snapshot' && next.online) setError(current => current === lastSnapshotError.current ? '' : current)
       if (command.op === 'configure') {
         setJoinSource(command.source ?? 'address')
-        setPage(undefined)
+        setPage(command.mode === 'server' ? 'service' : undefined)
       }
       return next
     } catch (e) {
@@ -144,7 +154,7 @@ export function TeamPanel({ workspaces, onClose }: Props) {
       </div>
       <div className="dsh-atb-modal-body" style={{ display: 'flex', flexDirection: 'column', fontSize: 13 }}>
         {view && <nav className={row}>{pages.map(p => <button key={p} className={button} aria-pressed={current === p} data-primary={current === p} onClick={() => { setPage(p); setError('') }}>{p === 'board' && !leader ? '我的专属区与共享区' : label(p)}</button>)}</nav>}
-        {(error || view?.error) && <div className="dsh-atb-error" role="alert">{error || view?.error}</div>}
+        {(error || view?.error) && <div className="dsh-atb-error" role="alert">{error || setupErrors[view?.error ?? ''] || view?.error}</div>}
         {busy && <span role="status">{busy === 'discover' ? '搜索中…' : '处理中…'}</span>}
         {view && <fieldset key={[view.mode, view.serverId, view.identity, current].join(':')} disabled={!!busy} className={stack} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, flexShrink: 0 }}>
           {current === 'service' ? <Service view={view} send={send}/> : current === 'join' ? <Join view={view} send={send} source={joinSource}/> :
@@ -161,7 +171,7 @@ export function TeamPanel({ workspaces, onClose }: Props) {
 }
 
 function Service({ view, send }: Context) {
-  const [server, setServer] = useState(view.mode === 'server')
+  const [server, setServer] = useState(view.mode !== 'client')
   return <>
     <div className={row}>
       <button className={button} data-primary={server} onClick={() => setServer(true)}>Server · 提供服务</button>
@@ -170,27 +180,65 @@ function Service({ view, send }: Context) {
         if (confirm('切换到本地模式并断开当前团队连接？')) void send({ op: 'configure', mode: 'local' })
       }}>切回本地模式</button>}
     </div>
-    {view.endpoint && <div>{view.endpoint} · {view.serverId}<br/>SHA-256 · {view.proof}</div>}
-    {server ? <form className={stack} onSubmit={event => {
+    {view.mode === 'client' && view.endpoint && <div>{view.endpoint} · {view.serverId}<br/>SHA-256 · {view.proof}</div>}
+    {server ? <ServerSetup key={view.endpoint + view.proof} view={view} send={send}/> : <Connect view={view} send={send}/>}
+  </>
+}
+
+function ServerSetup({ view, send }: Context) {
+  const editing = view.mode === 'server'
+  const adapters = view.interfaces ?? []
+  const [selected, setSelected] = useState(() => view.host ?? adapters.find(a => a.private)?.address ?? '')
+  const known = adapters.some(a => a.address === selected)
+  const [manual, setManual] = useState(() => !adapters.length || (!!selected && !known))
+  const [custom, setCustom] = useState(false)
+  return <>
+    {editing && <Invitation view={view}/>}
+    <form className={stack} onSubmit={async event => {
       event.preventDefault()
       const data = new FormData(event.currentTarget)
       const value = (key: string) => String(data.get(key) ?? '').trim()
       if (view.mode === 'client' && !confirm('断开当前团队并启用本机服务？')) return
-      void send({ op: 'configure', mode: 'server', name: value('name'), host: value('host'), port: Number(value('port')),
-        certificate: value('certificate'), key: value('key'), discoverable: data.has('discoverable') })
+      if (editing && custom && !confirm('更换证书后指纹可能改变，成员需要重新核对并连接。确认继续？')) return
+      const result = await send({ op: 'configure', mode: 'server', name: value('name'), host: value('host'),
+        port: value('port') ? Number(value('port')) : undefined, discoverable: data.has('discoverable'),
+        ...(custom ? { certificate: value('certificate'), key: value('key') } : {}) })
+      if (result) setCustom(false)
     }}>
       <div style={grid}>
-        <Field title="服务名"><input required name="name" defaultValue={view.mode === 'server' ? view.name : ''}/></Field>
-        <Field title="监听地址 · 本机 IPv4"><input required name="host" defaultValue={view.host} placeholder="192.168.1.10"/></Field>
-        <Field title="端口"><input required type="number" min={1024} max={65535} name="port" defaultValue={view.port ?? 8443}/></Field>
+        <Field title="团队名称"><input required maxLength={64} name="name" defaultValue={editing ? view.name : '我的团队'}/></Field>
+        {adapters.length > 0 && <Field title="本机网卡 · IPv4">
+          <select required={!manual} name={manual ? undefined : 'host'} value={manual ? 'manual' : known ? selected : ''}
+            onChange={e => {
+              setManual(e.target.value === 'manual')
+              if (e.target.value !== 'manual') setSelected(e.target.value)
+            }}>
+            <option disabled value="">请选择成员可访问的网卡</option>
+            {adapters.map(a => <option key={a.address} value={a.address}>{a.name} · {a.address}</option>)}
+            <option value="manual">手动输入地址</option>
+          </select>
+        </Field>}
+        {(manual || !adapters.length) && <Field title="监听地址 · 本机 IPv4"><input required name="host" defaultValue={selected} placeholder="192.168.1.10"/></Field>}
       </div>
-      <Field title="证书文件路径（PEM）"><input name="certificate" required={view.mode !== 'server'} placeholder={view.mode === 'server' ? '留空沿用当前证书' : undefined}/></Field>
-      <Field title="私钥文件路径（PEM）"><input name="key" required={view.mode !== 'server'} placeholder={view.mode === 'server' ? '留空沿用当前私钥' : undefined}/></Field>
+      {!adapters.length && <span>未检测到可用网卡，请检查网络后刷新，或手动填写本机地址。</span>}
+      <span>{custom ? '请提供本机的 PEM 证书与配套私钥。' : editing ? (view.managedCertificate ? '自动管理的证书' : '自定义证书') : '自动生成并保管自签名证书，默认从 8443 开始选择可用端口。'}
+        {!custom && view.certificateExpiresAt && ' · 有效期至 ' + date(view.certificateExpiresAt)}</span>
+      <details>
+        <summary style={{ cursor: 'pointer' }}>高级设置 · 端口和证书</summary>
+        <div className={stack}>
+          <Field title="端口"><input type="number" min={1024} max={65535} name="port" defaultValue={view.port} placeholder="自动选择（8443–8453）"/></Field>
+          <label><input type="checkbox" checked={custom} onChange={e => setCustom(e.target.checked)}/> {editing ? '更换为自定义证书' : '使用自定义证书'}</label>
+          {custom && <>
+            <Field title="证书文件路径（PEM）"><input name="certificate" required/></Field>
+            <Field title="私钥文件路径（PEM）"><input name="key" required/></Field>
+          </>}
+        </div>
+      </details>
       <div className={row}>
         <label><input type="checkbox" name="discoverable" defaultChecked={view.discoverable}/> 允许局域网发现</label>
-        <button className={button} data-primary>{view.mode === 'server' ? '保存服务设置' : '启用团队服务'}</button>
+        <button className={button} data-primary>{editing ? '保存服务设置' : '一键创建团队'}</button>
       </div>
-    </form> : <Connect view={view} send={send}/>}
+    </form>
   </>
 }
 
@@ -300,16 +348,26 @@ function Requests({ view, send }: Context) {
   </>
 }
 
-function Members({ view, send }: Context) {
-  const invite = [view.name, view.endpoint, view.serverId, 'SHA-256 ' + view.proof].join('\n')
+function Invitation({ view }: Pick<Context, 'view'>) {
+  const invite = ['DSH 团队邀请 · ' + view.name, view.endpoint, 'SHA-256 ' + view.proof,
+    '在「团队协作 → Client · 连接团队」填写地址，核对指纹后提交申请，再与负责人核对配对码。'].join('\n')
   const [copy, setCopy] = useState('')
+  useEffect(() => { setCopy('') }, [invite])
+  if (!view.online || !view.endpoint || !view.proof) return null
   return <>
-    <Field title="邀请成员 · 连接后仍需审批"><textarea readOnly value={invite}/></Field>
+    <Field title="邀请成员 · 连接后仍需审批"><textarea readOnly rows={5} value={invite} onFocus={e => e.target.select()}/></Field>
     <div className={row}>
-      <button className={button} onClick={async () => {
-        try { await navigator.clipboard.writeText(invite); setCopy('已复制') } catch { setCopy('请手动复制上方邀请信息') }
-      }}>复制邀请</button><span role="status">{copy}</span>
+      <button className={button} data-primary onClick={async () => {
+        try { await navigator.clipboard.writeText(invite); setCopy('已复制邀请信息') } catch { setCopy('请手动复制上方邀请信息') }
+      }}>复制邀请信息</button><span role="status">{copy}</span>
+      <span>服务 ID · {view.serverId}</span>
     </div>
+  </>
+}
+
+function Members({ view, send }: Context) {
+  return <>
+    <Invitation view={view}/>
     <Pages rows={view.members} render={items => items.map(m => <div className={row} key={m.id}>
       <strong>{m.name}</strong>{m.id} · {m.active ? '已授权' : '已撤权'} · {zone(view, m.id)}
       {m.active && <button className={button} data-danger onClick={() => {

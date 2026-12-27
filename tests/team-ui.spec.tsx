@@ -61,6 +61,50 @@ describe('team query', () => {
 })
 
 describe('team panel', () => {
+  it('creates a team from defaults and copies an invitation immediately without disclosing local settings', async () => {
+    const interfaces = [{ name: 'Wi-Fi', address: '192.168.1.2', private: true }, { name: 'Ethernet', address: '10.0.1.3', private: true }]
+    const initial = view({ mode: 'local', identity: '', endpoint: '', interfaces })
+    const leader = view({ mode: 'server', identity: 'leader', interfaces, host: '10.0.1.3', port: 8444,
+      name: '开发组', endpoint: 'https://10.0.1.3:8444', proof: 'B'.repeat(64), managedCertificate: true })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const fetcher = vi.fn(async (_: unknown, init?: RequestInit) => response(JSON.parse(String(init?.body)).op === 'configure' ? leader : initial))
+    await mount(fetcher)
+    expect(selectByLabel('本机网卡')?.value).toBe('192.168.1.2')
+    expect(host.querySelector('input[name=key]')).toBeNull()
+    await choose('本机网卡', '10.0.1.3')
+    await fill('团队名称', '开发组')
+    await click('一键创建团队')
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      op: 'configure', mode: 'server', name: '开发组', host: '10.0.1.3', discoverable: false,
+    })
+    await click('复制邀请信息')
+    const invitation = writeText.mock.calls[0]![0]
+    for (const text of [leader.name, leader.endpoint, leader.proof]) expect(invitation).toContain(text)
+    expect(invitation).not.toMatch(/Wi-Fi|Ethernet|PRIVATE KEY|192\.168\.1\.2/)
+    expect(host.textContent).toContain('已复制邀请信息')
+    await click('成员管理')
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    await click('复制邀请信息')
+    expect(host.textContent).toContain('请手动复制')
+    expect(host.querySelector('textarea')?.value).toBe(invitation)
+  })
+
+  it('allows manual IPv4 and custom PEM paths when adapter discovery is unavailable', async () => {
+    const initial = view({ mode: 'local', identity: '', endpoint: '', interfaces: [] })
+    const fetcher = vi.fn(async (_: unknown, init?: RequestInit) => response(initial))
+    await mount(fetcher)
+    await fill('监听地址 · 本机 IPv4', '10.0.0.8')
+    await fill('端口', '9123')
+    await act(async () => host.querySelector<HTMLInputElement>('details input[type=checkbox]')!.click())
+    await fill('证书文件路径（PEM）', 'cert.pem')
+    await fill('私钥文件路径（PEM）', 'key.pem')
+    await click('一键创建团队')
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+      host: '10.0.0.8', port: 9123, certificate: 'cert.pem', key: 'key.pem',
+    })
+  })
+
   it('sends exact claim version and never exposes leader operations to a member', async () => {
     const state = view({ tasks: [task()], bindings: [{ space: 'shared', projectKey: 'P1', workspaceId: 'w1', automatic: false }] })
     const fetcher = vi.fn(async (_: unknown, init?: RequestInit) => response(state))

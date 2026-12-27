@@ -165,14 +165,16 @@ Available in any session. Project boundary: only sessions belonging to the task'
 
 ### Team collaboration (optional)
 
-1. Open Team from the board toolbar and choose Server. Enter a local IPv4 address, port, and PEM certificate and key paths. LAN discovery is opt-in. Team service listens on its own HTTPS port.
-2. On the Client, discover the server or enter its HTTPS address. Compare the SHA-256 certificate fingerprint with the Leader before connecting. After applying, compare the pairing code with the Leader to confirm admission.
+1. Open Team → Service and connection → Server. Check the team name and selected LAN adapter, then click Create team. Taskboard generates a self-signed certificate and selects an available HTTPS port from 8443 through 8453. Choose an adapter that members can reach or enter a local IPv4 address manually. LAN discovery is opt-in.
+2. Once online, copy the invitation from the setup page or Member management and share it through a trusted channel. Clients enter the HTTPS address or discover the service if enabled. Compare the SHA-256 fingerprint before connecting and applying. Both parties compare the pairing code before the Leader approves the request.
 3. Publish tasks in a member's private space or the shared space. Members bind the task's project key to a local DSH workspace and claim or execute the task. Automatic execution requires a local opt-in per binding. Unassigned shared tasks are claimed manually.
 4. The Client reports results, comments and checklist progress. The Leader accepts or returns the delivery. Reconnection preserves an authorized identity, and a local journal retries pending reports.
 
 Team tasks sync reports, comments, and checklists. Image attachments and session contents remain on their devices. The server uses IPv4, and discovery is limited to LANs that support mDNS.
 
-Use an existing PEM pair or generate a certificate for an owned team instance on your LAN as shown below. Recheck the fingerprint on the Client after replacing the certificate.
+Keep `dsh-taskboard-team.json.tls` in the DSH data directory private. It holds the generated certificate and private key. The service reuses the certificate across restarts, renames and adapter changes. It generates a new one when you restart or save settings after the one-year certificate expires. Resend the invitation if the address or fingerprint changes. A new fingerprint requires members to verify it and apply again.
+
+Advanced settings let you specify a fixed port or supply a custom PEM certificate and key. Existing custom certificates remain in use. To generate your own PEM files on Unix, run the following command.
 
 ```sh
 umask 077

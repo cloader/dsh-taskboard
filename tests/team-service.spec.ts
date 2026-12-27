@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { X509Certificate } from 'node:crypto'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { generate } from 'selfsigned'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
@@ -7,6 +8,7 @@ import { afterEach, expect, it } from 'vitest'
 import { serveTeam, contact } from '../src/host/team-wire.ts'
 import { TeamLedger } from '../src/host/team-ledger.ts'
 import { TeamService } from '../src/host/team-service.ts'
+import { managedCertificate, teamInterfaces } from '../src/host/team-setup.ts'
 import { TaskStore } from '../src/host/store.ts'
 import type { CredentialRecord } from '../src/host/jira-credentials.ts'
 import type { TeamCommand, TeamView } from '../src/shared/team.ts'
@@ -14,14 +16,77 @@ import type { TeamCommand, TeamView } from '../src/shared/team.ts'
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
 
+it('prefers physical LAN adapters and excludes loopback, IPv6, duplicate and link-local addresses', () => {
+  const link = (address: string, internal = false) => ({
+    address, family: 'IPv4' as const, internal, netmask: '', mac: '', cidr: null,
+  })
+  expect(teamInterfaces(() => ({
+    VirtualBox: [link('172.16.1.1')], WAN: [link('203.0.113.1')],
+    skipped: [link('10.0.0.1', true), link('127.0.0.1'), link('169.254.1.2'), { ...link('::1'), family: 'IPv6', scopeid: 0 }],
+    WiFi: [link('192.168.1.3'), link('192.168.1.3')],
+  }))).toEqual([
+    { name: 'WiFi', address: '192.168.1.3', private: true },
+    { name: 'VirtualBox', address: '172.16.1.1', private: true },
+    { name: 'WAN', address: '203.0.113.1', private: false },
+  ])
+  expect(teamInterfaces(() => { throw new Error('unavailable') })).toEqual([])
+})
+
+it('creates a pinned HTTPS team without paths or port, reuses its identity and keeps private material local', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'team-auto-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'team.json')
+  const build = (path = file) => {
+    const service = new TeamService({ file: path, store: new TaskStore({ file: join(dir, 'local.json') }),
+      credentials: () => undefined, exists: () => false, run: async () => { throw new Error('unused') } })
+    cleanup.push(async () => service.dispose())
+    return service
+  }
+  const leader = build()
+  await leader.start()
+  const setup = { op: 'configure', mode: 'server', host: '127.0.0.1', name: 'LAN' }
+  await expect(leader.command({ ...setup, key: 'only-key' })).rejects.toThrow('certificate_and_key_required')
+  const first = await leader.command(setup)
+  expect(first).toMatchObject({ online: true, managedCertificate: true, identity: 'leader' })
+  expect(first.port).toBeGreaterThanOrEqual(8443)
+  expect(first.port).toBeLessThanOrEqual(8453)
+  expect(first.certificateExpiresAt).toBeGreaterThan(Date.now())
+  expect(await contact(first.endpoint)).toBe(first.proof)
+  const neighbor = build(join(dir, 'other.json'))
+  await neighbor.start()
+  await expect(neighbor.command({ ...setup, port: first.port })).rejects.toThrow('team_port_in_use')
+  const other = await neighbor.command(setup)
+  expect(other.port).toBeGreaterThan(first.port!)
+  expect(other.proof).not.toBe(first.proof)
+  expect(await contact(other.endpoint)).toBe(other.proof)
+  expect(JSON.stringify(first)).not.toContain('PRIVATE KEY')
+  expect(await readFile(file, 'utf8')).not.toContain('PRIVATE KEY')
+  const [cert] = await managedCertificate(file + '.tls', '192.168.1.2')
+  const leaf = new X509Certificate(cert)
+  expect(leaf.checkIP('127.0.0.1')).toBe('127.0.0.1')
+  expect(leaf.verify(leaf.publicKey)).toBe(true)
+  if (process.platform !== 'win32') expect((await stat(file + '.tls')).mode & 0o777).toBe(0o600)
+  const peer = await contact(first.endpoint, first.proof, 'a'.repeat(64), { op: 'snapshot' })
+  expect(peer).not.toHaveProperty('interfaces')
+  expect(peer).not.toHaveProperty('key')
+  const renamed = await leader.command({ ...setup, port: first.port, name: 'Renamed' })
+  expect(renamed.proof).toBe(first.proof)
+  leader.dispose()
+  const restarted = build()
+  await restarted.start()
+  expect(await restarted.command({ op: 'snapshot' })).toMatchObject({
+    online: true, proof: first.proof, serverId: first.serverId, endpoint: first.endpoint,
+  })
+  expect(await contact(first.endpoint)).toBe(first.proof)
+})
+
 it('isolates approved peers and serializes competing claims over the TLS listener', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'team-tls-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))
-  const key = join(dir, 'key.pem'), cert = join(dir, 'cert.pem')
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=team-test', '-days', '1', '-out', cert, '-keyout', key], { stdio: 'ignore' })
+  const [cert, key] = await managedCertificate(join(dir, 'team.tls'), '127.0.0.1')
   const board = new TeamLedger(join(dir, 'board.json'), 'team-test')
   let requests = 0
-  const server = await serveTeam('127.0.0.1', 0, await readFile(cert), await readFile(key), (secret, cmd) => {
+  const server = await serveTeam('127.0.0.1', 0, cert, key, (secret, cmd) => {
     requests++
     return board.perform(cmd, secret)
   })
@@ -61,7 +126,8 @@ it('runs the configured Server and Client through binding and delivery, preservi
   const dir = await mkdtemp(join(tmpdir(), 'team-host-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))
   const key = join(dir, 'key.pem'), certificate = join(dir, 'cert.pem')
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=team-host', '-days', '1', '-out', certificate, '-keyout', key], { stdio: 'ignore' })
+  const pair = await generate([{ name: 'commonName', value: 'team-host' }], { algorithm: 'sha256' })
+  await Promise.all([writeFile(certificate, pair.cert), writeFile(key, pair.private)])
   const tmp = createServer()
   await new Promise<void>(resolve => tmp.listen(0, '127.0.0.1', resolve))
   const port = (tmp.address() as { port: number }).port
@@ -92,7 +158,9 @@ it('runs the configured Server and Client through binding and delivery, preservi
   }
   const leader = build('leader'), member = build('member')
   await leader.start(); await member.start()
-  const { endpoint, proof } = await leader.command({ op: 'configure', mode: 'server', name: 'Team', host: '127.0.0.1', port, certificate, key })
+  const config = { op: 'configure', mode: 'server', name: 'Team', host: '127.0.0.1', port }
+  const { endpoint, proof } = await leader.command({ ...config, certificate, key })
+  expect(await leader.command(config)).toMatchObject({ proof, managedCertificate: false })
   await member.command({ op: 'configure', mode: 'client', endpoint, proof })
   const pending = await member.command({ op: 'apply', name: 'Member', device: 'Laptop' })
   const application = pending.requests[0]!
