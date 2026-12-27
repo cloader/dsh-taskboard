@@ -8,6 +8,7 @@ import { humanWaiting, type HumanWaiting } from './human-wait.ts'
 
 export type BoardCard = Pick<TaskRecord, 'id' | 'title' | 'workspaceId' | 'urgency' | 'status' | 'blocked' | 'blockedBy' | 'version' | 'createdAt' | 'updatedAt' | 'model' | 'permission' | 'trashedAt'> & {
   card: true
+  teamMirror?: true
   execution: Pick<ExecutionConfig, 'mode' | 'nextRunAt' | 'queuedRunAt' | 'runAt' | 'queuedAt' | 'dispatchingRunAt'>
   archivedAccepted: boolean
   human: HumanWaiting
@@ -40,6 +41,7 @@ export function projectBoardCard(task: TaskRecord): BoardCard {
   const e = task.execution
   return {
     card: true,
+    ...(task.teamLink ? { teamMirror: true as const } : {}),
     id: task.id, title: task.title, workspaceId: task.workspaceId, urgency: task.urgency,
     status: task.status, blocked: task.blocked, blockedBy: task.blockedBy, version: task.version,
     createdAt: task.createdAt, updatedAt: task.updatedAt, model: task.model, permission: task.permission,

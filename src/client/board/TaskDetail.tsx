@@ -23,7 +23,7 @@ import { useSessionJump } from './useSessionJump.tsx'
 /** Statuses a user may move this task to, per the state machine. */
 function moveTargets(task: TaskRecord): TaskRecord['status'][] {
   const all: TaskRecord['status'][] = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled', 'archived']
-  return all.filter(to => canTransition(task.status, to) && !(task.status === 'in_review' && to === 'archived'))
+  return all.filter(to => (!task.teamLink || (['done', 'canceled'].includes(task.status) && to === 'archived')) && canTransition(task.status, to) && !(task.status === 'in_review' && to === 'archived'))
 }
 
 /**
@@ -666,7 +666,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
   // moved back to in progress with nothing holding it is runnable again —
   // the old status check both refused the run downstream and hid this button,
   // leaving the card stuck until it was pushed back through todo (issue #50).
-  const canRun = task.status !== 'done' && task.status !== 'archived'
+  const canRun = !task.teamLink && task.status !== 'done' && task.status !== 'archived'
     && runningExecution === undefined && holder === undefined
   const stale = now !== undefined && isStaleClaim(task, now)
   const needsHuman = checkNeedsHuman(task, t)
@@ -681,7 +681,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
   // conversation. The deliver action exists ONLY on in_review cards (the
   // acceptance-review loop); the host gate enforces the same invariant.
   const pendingCommentCount = task.comments.filter(c => c.systemKey === undefined && c.threadId === undefined && c.deliveredAt === undefined).length
-  const canDeliver = task.status === 'in_review' && (comment.trim().length > 0 || pendingCommentCount > 0)
+  const canDeliver = !task.teamLink && task.status === 'in_review' && (comment.trim().length > 0 || pendingCommentCount > 0)
   const jiraAcceptanceTarget = task.jiraAcceptance?.target ?? 'done'
 
   const resolveJiraAcceptance = async (mode: 'reset' | 'confirm'): Promise<void> => {
@@ -756,6 +756,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
             <span className="dsh-atb-statuspill" data-status={task.status}>{t(STATUS_KEYS[task.status] ?? task.status)}</span>
           </div>
           <div className="dsh-atb-detail-chips">
+            {task.teamLink && <Chip icon="👥">{t('team.mirror')}</Chip>}
             <Chip tone={task.urgency}>● {t(URGENCY_KEYS[task.urgency] ?? task.urgency)}</Chip>
             <Chip icon="📁">{ws?.title ?? shortId(task.workspaceId)}</Chip>
             {task.model !== undefined && (
@@ -1173,7 +1174,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
           >
             {t('detail.composer.send')}
           </button>
-          {task.status === 'in_review' && (
+          {!task.teamLink && task.status === 'in_review' && (
             <button
               type="button"
               className="dsh-atb-composer-send dsh-atb-composer-deliver"

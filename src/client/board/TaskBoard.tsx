@@ -18,6 +18,7 @@ import { boardHumanWaiting, type BoardTask } from '../../shared/board-card.ts'
 import { DRAG_TYPE, TaskCard } from './TaskCard.tsx'
 import { TaskDetail } from './TaskDetail.tsx'
 import { TaskFormModal } from './TaskFormModal.tsx'
+import { TeamPanel } from './TeamPanel.tsx'
 import { SettingsModal } from './SettingsModal.tsx'
 import { ImportModal } from './ImportModal.tsx'
 import { TemplateManager } from './TemplateManager.tsx'
@@ -165,6 +166,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
     const timer = setInterval(() => setNow(Date.now()), 60_000)
     return () => clearInterval(timer)
   }, [])
+  const [teamOpen, setTeamOpen] = useState(false)
   const [onlyNeedsHuman, setOnlyNeedsHuman] = useState(false)
   const allLive = filterTasks(state, state.ledger.tasks.filter(t => t.trashedAt === undefined))
   const needsHumanCount = allLive.filter(task => boardHumanWaiting(task).needs).length
@@ -235,6 +237,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
     <div className="dsh-atb-board">
       <div className="dsh-atb-toolbar">
         <h2 className="dsh-atb-title">{t('board.title')}</h2>
+        <button type="button" className="dsh-atb-btn" onClick={() => setTeamOpen(true)}>{t('team.title')}</button>
         <span className="dsh-atb-count">{t('board.count.tasks', { n: live.length, rev: state.ledger.revision })}</span>
         <div className="dsh-atb-newmenu">
           <button
@@ -636,6 +639,7 @@ export function TaskBoard({ controller }: { controller: BoardController }) {
 
       {state.queueOpen && <QueuePanel controller={controller} onAlert={showAlert} />}
 
+      {teamOpen && <TeamPanel onClose={() => setTeamOpen(false)} />}
       {state.settingsOpen && <SettingsModal controller={controller} />}
 
       {state.importOpen && <ImportModal controller={controller} />}

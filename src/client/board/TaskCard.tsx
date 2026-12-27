@@ -50,7 +50,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
   const card = toBoardCard(task)
   const running = card.running
   const stale = now !== undefined && isStaleClaim(task, now)
-  const reviewing = task.status === 'in_review' && task.trashedAt === undefined
+  const reviewing = task.status === 'in_review' && task.trashedAt === undefined && !card.teamMirror
   const needsHuman = checkNeedsHuman(task, t)
   const latestReport = card.report
   const targetSessionId = resolveTaskSessionId(task)
@@ -114,7 +114,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
       className="dsh-atb-card"
       data-urgency={task.urgency}
       data-needs-human={needsHuman.needs ? 'true' : undefined}
-      draggable={draggable && !rejectOpen}
+      draggable={draggable && !rejectOpen && !card.teamMirror}
       onDragStart={(e) => {
         // Block drag if a session is still executing this task
         if (running) {
@@ -144,6 +144,7 @@ export function TaskCard({ task, controller, draggable = false, now, onAlert }: 
         {needsHuman.needs && <span className="dsh-atb-badge" data-kind="needs-human" style={{ marginRight: 6, verticalAlign: 'middle' }}>🙋 {needsHuman.reason ?? t('card.badge.needsHuman')}</span>}
         {task.title}
       </div>
+      {card.teamMirror && <small>{t('team.mirror')}</small>}
       {card.external && <small>{card.external.providerName ?? card.external.provider} · {externalTypeLabel(card.external.item.type, t)} #{card.external.item.id}{card.external.hasConflicts ? ' ⚠' : ''}</small>}
       {!card.external && card.jiraKey && <small>Jira · {card.jiraKey}</small>}
       {card.jiraAcceptancePending && <small title={t('jira.acceptancePending')}>Jira ⚠</small>}

@@ -978,6 +978,8 @@ export function normalizeBlockedBy(value: unknown): string[] {
 }
 
 export type TaskRecord = {
+  /** Local-only team execution link; never a server acceptance authority. */
+  teamLink?: { serverId: string; cardId: string; attempt: string; executionId?: string }
   /** Same-workspace prerequisite task ids. */
   blockedBy?: string[]
   /** External tracker provenance; local execution state remains independent. */

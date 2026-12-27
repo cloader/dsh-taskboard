@@ -45,6 +45,7 @@ import { ExternalSessionSyncService } from './host/session-sync.ts'
 import { archiveTasksForArchivedSession } from './host/session-archive.ts'
 import { ERR, ToolError, registerTaskboardTools, workspaceFace, type WorkspaceFace } from './host/tools.ts'
 import { AssetStore } from './host/assets.ts'
+import { TeamRuntime } from './host/team/runtime.ts'
 import { STORAGE_CONFIG_FILE, StorageCoordinator } from './host/storage.ts'
 
 /** Ledger file name under the active taskboard data directory. */
@@ -446,6 +447,8 @@ export function apply(ctx: Context): void {
       })
 
       activeExecution = execution
+      const team = new TeamRuntime(dshHomePath(), store, execution, workspaceFace(wsCtx.workspaceRegistry), storeReady)
+      agentDisposers.push(() => team.dispose())
 
       // Host-side cron scheduler: due scheduled tasks execute even with no
       // browser open. It starts before the routes so queue clearing never
@@ -476,6 +479,7 @@ export function apply(ctx: Context): void {
       agentCtx.inject(['webServer'], (webCtx: Context) => {
         disposeRoutes = registerTaskboardRoutes(webCtx, {
           store,
+          team,
           externalSync,
           jira: jiraConnection,
           onTaskCreated,

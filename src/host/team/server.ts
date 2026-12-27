@@ -1,0 +1,221 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
+import { normalizeExecutionReport, normalizeTitle, normalizePrompt, checklistFromTexts, normalizeBody } from '../../shared/protocol.ts'
+import type { TeamCard, TeamMember, TeamResult, TeamState } from '../../shared/team.ts'
+import { editJson, readJson } from './persistence.ts'
+
+type StoredMember = TeamMember & { tokenHash: string; deviceId?: string }
+type Ledger = { schema: 1; serverId: string; members: StoredMember[]; cards: TeamCard[] }
+const initial = (): Ledger => ({ schema: 1, serverId: randomUUID(), members: [], cards: [] })
+export class TeamError extends Error {
+  constructor(public readonly status: number, message: string) { super(message) }
+}
+const reject = (status: number, message: string): never => { throw new TeamError(status, message) }
+const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+function str(body: Record<string, unknown>, key: string, limit = 200): string {
+  const x = body[key]
+  if (typeof x !== 'string' || x.trim().length === 0 || x.length > limit) return reject(400, 'Invalid ' + key)
+  return x.trim()
+}
+function optional(body: Record<string, unknown>, key: string, limit: number): string {
+  if (body[key] === undefined || body[key] === '') return ''
+  return str(body, key, limit)
+}
+const findCard = (ledger: Ledger, id: unknown): TeamCard => ledger.cards.find(c => c.id === id) ?? reject(404, 'Task not found')
+const findMember = (ledger: Ledger, id: unknown): StoredMember =>
+  ledger.members.find(m => m.id === id && !m.revoked) ?? reject(404, 'Member not found or revoked')
+function validateLedger(ledger: Ledger): void {
+  if (ledger.schema !== 1 || typeof ledger.serverId !== 'string' || !Array.isArray(ledger.members) || !Array.isArray(ledger.cards)) reject(500, 'Invalid team ledger')
+}
+function visible(card: TeamCard, member: string): boolean { return card.lane === 'public' || card.lane === member }
+function view(ledger: Ledger, member?: string): TeamState {
+  return { serverId: ledger.serverId, ...(member ? { memberId: member } : {}),
+    members: ledger.members.filter(m => !member || m.id === member || !m.revoked).map(({ id, name, revoked }) => ({ id, name, revoked })),
+    cards: ledger.cards.filter(c => !member || visible(c, member)) }
+}
+function bump(c: TeamCard): void { c.version++; c.updatedAt = Date.now() }
+function checkVersion(c: TeamCard, body: Record<string, unknown>): void {
+  if (body.ifVersion !== c.version) reject(409, 'Task changed; refresh and retry')
+}
+function checkAttempt(c: TeamCard, member: string, body: Record<string, unknown>): void {
+  if (!visible(c, member)) reject(404, 'Task not found')
+  if (c.assignee !== member || !c.attempt || c.attempt !== body.attempt) reject(409, 'Execution is no longer authorized')
+}
+function normalizeResult(body: Record<string, unknown>, c: TeamCard): TeamResult {
+  const executionId = str(body, 'executionId', 200)
+  const outcome = body.outcome
+  if (outcome !== 'succeeded' && outcome !== 'failed' && outcome !== 'cancelled') return reject(400, 'Invalid outcome')
+  if (!Array.isArray(body.checklist) || body.checklist.length !== c.checklist.length) return reject(400, 'Invalid checklist')
+  const checked = body.checklist as unknown[]
+  if (checked.some(v => typeof v !== 'boolean')) return reject(400, 'Invalid checklist')
+  return { executionId, outcome, ...(body.report === undefined ? {} : { report: normalizeExecutionReport(body.report) }),
+    checklist: c.checklist.map((text, i) => ({ text, checked: checked[i] === true })) }
+}
+
+/** Admin commands are only exposed through the existing authenticated local DSH route.
+ * Network API accepts member tokens exclusively; token hashes never leave this class. */
+export class TeamAuthority {
+  constructor(private file: string) {}
+  async initialize(): Promise<void> { await editJson(this.file, initial, l => { validateLedger(l) }) }
+  async state(): Promise<TeamState> {
+    const ledger = await readJson(this.file, initial)
+    validateLedger(ledger)
+    return view(ledger)
+  }
+  private authenticate(ledger: Ledger, token: string, body: Record<string, unknown>): string {
+    const m = ledger.members.find(m => !m.revoked && m.tokenHash === digest(token)) ?? reject(401, 'Invalid or revoked member credential')
+    const deviceId = str(body, 'deviceId', 100)
+    if (!/^[a-f0-9-]{36}$/.test(deviceId)) reject(400, 'Invalid device identity')
+    if (m.deviceId && m.deviceId !== deviceId) reject(403, 'Invitation already bound to another client')
+    m.deviceId = deviceId
+    return m.id
+  }
+  async admin(action: string, body: Record<string, unknown>): Promise<unknown> {
+    return editJson(this.file, initial, ledger => {
+      validateLedger(ledger)
+      if (action === 'invite') {
+        const name = str(body, 'name')
+        if (ledger.members.length >= 200) reject(400, 'Member limit reached')
+        const token = randomBytes(32).toString('base64url')
+        const m = { id: randomUUID(), name, revoked: false, tokenHash: digest(token) }
+        ledger.members.push(m)
+        return { id: m.id, name, token }
+      }
+      if (action === 'revoke') {
+        const m = findMember(ledger, body.memberId)
+        m.revoked = true
+        // Revoke access immediately; don't reassign possibly running work implicitly.
+        return { revoked: true }
+      }
+      if (action === 'create') {
+        if (ledger.cards.length >= 5000) reject(400, 'Team task limit reached')
+        const lane = body.lane === 'public' ? 'public' : findMember(ledger, body.lane).id
+        const assignee = lane !== 'public' ? lane : body.assignee ? findMember(ledger, body.assignee).id : undefined
+        if (!Array.isArray(body.checklist) || body.checklist.some(x => typeof x !== 'string')) reject(400, 'Invalid checklist')
+        const checklist = checklistFromTexts(body.checklist as string[]).map(c => c.text)
+        const requestId = str(body, 'requestId', 100)
+        const id = 'team-' + digest(ledger.serverId + ':' + requestId).slice(0, 32)
+        const existing = ledger.cards.find(c => c.id === id)
+        if (existing) return existing
+        const now = Date.now()
+        const card: TeamCard = { id, title: normalizeTitle(str(body, 'title')), description: optional(body, 'description', 16000),
+          prompt: normalizePrompt(optional(body, 'prompt', 8000)), project: str(body, 'project'),
+          lane, assignee, status: body.backlog === true ? 'backlog' : 'todo', checklist, version: 1,
+          previousResults: [], comments: [], createdAt: now, updatedAt: now }
+        ledger.cards.push(card)
+        return card
+      }
+      const c = findCard(ledger, body.id)
+      if (action === 'comment') { this.comment(c, 'Leader', body); return c }
+      checkVersion(c, body)
+      if (action === 'publish' && c.status === 'backlog') c.status = 'todo'
+      else if (action === 'accept' && c.status === 'in_review' && c.result?.outcome === 'succeeded') c.status = 'done'
+      else if (action === 'reject' && c.status === 'in_review') {
+        this.comment(c, 'Leader', body)
+        if (c.result) c.previousResults.push(c.result); if (c.previousResults.length > 20) c.previousResults.shift()
+        c.result = undefined; c.attempt = undefined; c.dispatch = undefined; c.status = 'todo'; c.progress = undefined
+      } else if (action === 'assign' && (c.status === 'todo' || c.status === 'backlog') && c.lane === 'public') {
+        c.assignee = body.assignee ? findMember(ledger, body.assignee).id : undefined
+      } else if (action === 'cancel' && c.status !== 'done' && c.status !== 'canceled') {
+        c.status = 'canceled'; c.attempt = undefined; c.dispatch = undefined; c.progress = undefined
+      } else return reject(409, 'Invalid Leader transition')
+      bump(c)
+      return c
+    })
+  }
+  private comment(c: TeamCard, author: string, body: Record<string, unknown>): void {
+    const id = str(body, 'requestId', 100)
+    if (c.comments.some(x => x.id === id && x.author === author)) return
+    if (c.comments.length >= 500) reject(400, 'Comment limit reached')
+    c.comments.push({ id, author, text: normalizeBody(str(body, 'text', 4000)), at: Date.now() })
+    bump(c)
+  }
+  async member(action: string, token: string, body: Record<string, unknown>): Promise<unknown> {
+    if (action === 'state') {
+      const ledger = await readJson(this.file, initial)
+      validateLedger(ledger)
+      const bound = ledger.members.find(m => !m.revoked && m.tokenHash === digest(token))
+      if (bound?.deviceId && bound.deviceId === body.deviceId) return view(ledger, bound.id)
+    }
+    return editJson(this.file, initial, ledger => {
+      validateLedger(ledger)
+      const member = this.authenticate(ledger, token, body)
+      if (action === 'state') return view(ledger, member)
+      const c = findCard(ledger, body.id)
+      if (!visible(c, member)) return reject(404, 'Task not found')
+      if (action === 'comment') { this.comment(c, member, body); return c }
+      if (action === 'claim') {
+        // Retry of a lost response recovers the same grant, never a new attempt.
+        if (c.status === 'in_progress' && c.assignee === member && c.attempt) return c
+        checkVersion(c, body)
+        if (c.status !== 'todo' || (c.assignee !== undefined && c.assignee !== member)) return reject(409, 'Task unavailable')
+        c.assignee = member; c.attempt = randomUUID(); c.dispatch = 'claimed'; c.status = 'in_progress'
+        if (c.result) { c.previousResults.push(c.result); if (c.previousResults.length > 20) c.previousResults.shift(); c.result = undefined }
+        c.progress = undefined; bump(c); return c
+      }
+      checkAttempt(c, member, body)
+      if (action === 'report') {
+        const result = normalizeResult(body, c)
+        if (c.result) {
+          if (JSON.stringify(c.result) !== JSON.stringify(result)) return reject(409, 'Different report already recorded')
+          return c
+        }
+        if (c.status !== 'in_progress') return reject(409, 'Task no longer running')
+        c.result = result; c.dispatch = 'settled'
+        // A failed/aborted run is never accepted. The same member can explicitly retry.
+        c.status = result.outcome === 'succeeded' ? 'in_review' : 'todo'
+        c.progress = undefined; bump(c); return c
+      }
+      if (action === 'progress') {
+        if (c.status !== 'in_progress') return reject(409, 'Task no longer running')
+        const progress = { blocked: body.blocked === true, waitingForHuman: body.waitingForHuman === true }
+        if (c.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(c.progress)) { c.dispatch = 'running'; c.progress = progress; bump(c) }
+        return c
+      }
+      return reject(404, 'Unknown team operation')
+    })
+  }
+}
+
+const limit = 256 * 1024
+export async function teamBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  if (req.method !== 'POST' || !/^application\/json(?:;|$)/i.test(String(req.headers['content-type']))) return reject(415, 'JSON POST required')
+  let length = 0; const chunks: Buffer[] = []
+  for await (const chunk of req) {
+    const b = Buffer.from(chunk); length += b.length
+    if (length > limit) return reject(413, 'Body too large')
+    chunks.push(b)
+  }
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return reject(400, 'Invalid JSON object')
+  return data
+}
+export function teamJson(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+  res.end(JSON.stringify(status < 400 ? { ok: true, value } : { ok: false, error: { code: 'team_error', message: value } }))
+}
+export function teamFailure(res: ServerResponse, error: unknown): void {
+  const status = error instanceof TeamError ? error.status : 400
+  // Don't serialize unexpected filesystem/transport paths or stack traces.
+  const message = error instanceof TeamError ? error.message : 'Invalid request or team storage unavailable'
+  if (!res.headersSent) teamJson(res, status, message)
+  else res.end()
+}
+export async function startTeamServer(authority: TeamAuthority, port: number, host = '127.0.0.1'): Promise<Server> {
+  // Explicit loopback listener. Cross-device use via TLS reverse proxy/tunnel.
+  if (host !== '127.0.0.1' && host !== '::1') reject(400, 'Team HTTP must listen on loopback; use HTTPS reverse proxy')
+  await authority.initialize()
+  const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHeaderSize: 8192 }, (req, res) => {
+    void (async () => {
+      const match = /^\/v1\/(state|claim|report|progress|comment)$/.exec(req.url ?? '')
+      if (!match) return reject(404, 'Unknown team operation')
+      const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
+      if (!token) return reject(401, 'Member credential required')
+      const value = await authority.member(match[1]!, token, await teamBody(req))
+      teamJson(res, 200, value)
+    })().catch(error => teamFailure(res, error))
+  })
+  server.maxConnections = 100
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve() }) })
+  return server
+}

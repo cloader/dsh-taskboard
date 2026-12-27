@@ -217,6 +217,8 @@ function isErrorTurnEnd(data: unknown): { message: string } | undefined {
 
 /** Per-run options. */
 export interface RunOptions {
+  /** Host-only grant supplied by TeamRuntime, never by the normal run route. */
+  teamAttempt?: string
   /**
    * 续跑: keep a live worktree/branch exactly as-is (the previous agent's
    * commits and uncommitted changes survive) instead of resetting to the
@@ -625,6 +627,14 @@ export class ExecutionService {
         gate = `no task ${taskId}`
         return undefined
       }
+      if (target.teamLink && (options?.teamAttempt !== target.teamLink.attempt || target.teamLink.executionId !== undefined)) {
+        gate = 'Team task must be executed once per server authorization via the team panel'
+        return undefined
+      }
+      if (options?.teamAttempt !== undefined && target.teamLink?.attempt !== options.teamAttempt) {
+        gate = 'Team authorization no longer matches local task'
+        return undefined
+      }
       const dependencyGate = trigger === 'scheduled' ? 'scheduled' : trigger === 'comment' || target.status === 'in_review' ? 'review' : 'manual'
       const blocked = gateEnabled(ledger.settings, dependencyGate) && dependencyError(ledger.tasks, target)
       if (blocked) {
@@ -673,6 +683,7 @@ export class ExecutionService {
         gate = `execution concurrency limit reached (${running}/${max} running)`
         return undefined
       }
+      if (target.teamLink) target.teamLink.executionId = executionId
       target.executions.push({
         id: executionId,
         trigger,

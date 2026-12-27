@@ -27,6 +27,7 @@
     "lib/**/*.js.map",
     "src",
     "docs/jira-integration.md",
+    "docs/team-collaboration.md",
     "cordis.patch.yml",
     "LICENSE"
   ],

@@ -797,6 +797,9 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           beforeTask = task
           if (dependenciesEnabled(ledger.settings) && (to === 'canceled' || (to === 'archived' && task.status === 'canceled'))) affectedDependents = referencingTasks(ledger.tasks, task.id).map(({ id, title }) => ({ id, title }))
 
+          if (task.teamLink && to === 'in_progress' && task.claimedBy !== actor.sessionId) {
+            throw new ToolError(ERR.forbidden, 'Team task must be started via the authorized team panel')
+          }
           // Code-level gate: agents never complete a task.
           if (to === 'done') {
             throw new ToolError(ERR.forbidden, 'moving a task to done requires explicit user confirmation (GUI); agents cannot do it')

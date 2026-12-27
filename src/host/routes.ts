@@ -1,3 +1,5 @@
+import type { TeamRuntime } from './team/runtime.ts'
+import { teamFailure, teamJson, teamBody } from './team/server.ts'
 import type { BoardLedger } from '../shared/board-card.ts'
 import { archiveTaskSessions } from './archive-sessions.ts'
 import { assertNotReferenced, dependenciesEnabled, dependencyError, gateEnabled, referencingTasks, validateDependencies } from '../shared/dependencies.ts'
@@ -84,6 +86,7 @@ export type RoutesWorkspaceFace = WorkspaceFace
 
 /** Options. */
 export interface TaskboardRoutesOptions {
+  team?: TeamRuntime
   externalSync?: ExternalSyncService
   /** The Jira connection (site + credential); absent → 501 on the Jira routes. */
   jira?: JiraConnectionService
@@ -423,6 +426,18 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
       const url = new URL(req.url ?? '/', 'http://x')
       const pathname = url.pathname
 
+      if (pathname === `${ROUTE_PREFIX}/team` || pathname.startsWith(`${ROUTE_PREFIX}/team/`)) {
+        if (!options.team) { res.writeHead(404); res.end(); return }
+        try {
+          if (req.method === 'GET' && pathname === `${ROUTE_PREFIX}/team`) {
+            teamJson(res, 200, await options.team.request('state'))
+          } else {
+            const action = pathname.slice(`${ROUTE_PREFIX}/team/`.length)
+            teamJson(res, 200, await options.team.request(action, await teamBody(req)))
+          }
+        } catch (error) { teamFailure(res, error) }
+        return
+      }
       // ---------------------------------------------------------------- GET
       if (req.method === 'GET') {
         if (pathname === `${ROUTE_PREFIX}/external`) {
@@ -1014,6 +1029,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             const archiveSessions = body.archiveSessions === true
             if (ifVersion === undefined || ifVersion === null) throw new Error('Error: version_conflict: ifVersion required')
             const to = asStatus(status)
+            if (task.teamLink && !(['done', 'canceled'].includes(task.status) && to === 'archived')) throw new Error('Error: forbidden: team transitions belong to the team panel')
             if (task.trashedAt !== undefined || ifVersion !== task.version) throw new Error('Error: version_conflict: task changed before acceptance')
             if (!canTransition(task.status, to)) throw new Error(`Error: invalid_transition: illegal transition ${task.status} → ${to}`)
             if (task.status === 'in_review' && to === 'archived') {
@@ -1033,6 +1049,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             await store.mutate('task-moved', ledger => {
               const { index, task } = liveTaskAt(ledger, id)
               if (ifVersion !== task.version) throw new Error(`Error: version_conflict: stale version ${ifVersion} (current ${task.version})`)
+              if (task.teamLink && !(['done', 'canceled'].includes(task.status) && to === 'archived')) throw new Error('Error: forbidden: team transitions belong to the team panel')
               if (!canTransition(task.status, to)) throw new Error(`Error: invalid_transition: illegal transition ${task.status} → ${to}`)
               if (to === 'in_progress' && gateEnabled(ledger.settings, task.status === 'in_review' ? 'review' : 'manual')) {
                 const blocked = dependencyError(ledger.tasks, task)
@@ -1058,6 +1075,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             return
           }
           if (action === 'reject') {
+            if (task.teamLink) throw new Error('Error: forbidden: team review belongs to the Leader')
             // Card quick-reject: back to todo + optional user comment in one
             // atomic mutation (a failed move never strands an orphan comment).
             const ifVersion = num(body, 'ifVersion')

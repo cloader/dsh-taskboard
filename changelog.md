@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+### Unreleased — Team collaboration experiment (#135)
+
+- 可选团队模式：Leader 私有派单/公共池原子认领、独立身份、成员本机项目映射、Agent 执行报告与人工验收/退回、断线幂等回传；个人模式不变。
+- Optional team mode: Leader private dispatch and atomic public claims, independent member identities, local DSH workspace mapping, structured reports, Leader review/return, durable idempotent delivery. Local mode is unchanged. See [deployment and scope](docs/team-collaboration.md).
+
 ### 0.10.10 — 2026-12-26
 
 - **Worktree 续跑安全**：任一原工作区缺失、游离 HEAD、分支或仓库不匹配时拒绝续跑，不重建、不重置、不降级；多仓库镜像必须完整验证。启动失败或取消仅回收本轮新建的工作区，保留复用的提交和未提交修改；待验收留言唤醒失败仍保留待验收状态及未投递留言。

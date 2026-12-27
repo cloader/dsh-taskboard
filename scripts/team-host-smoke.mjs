@@ -1,0 +1,277 @@
+/**
+ * Opt-in real DSH exercise. Uses only disposable workspaces and a local,
+ * deterministic Messages mock. No external model/account or production files.
+ * Usage: node scripts/team-host-smoke.mjs <dsh bin.js> <installed web profile dir> <output dir>
+ */
+import assert from 'node:assert/strict'
+import {spawn, execFileSync} from 'node:child_process'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {mkdir,writeFile,readFile,cp,readdir,stat} from 'node:fs/promises'
+import {resolve,join} from 'node:path'
+import {randomUUID} from 'node:crypto'
+const [binArg, profileArg, outArg] = process.argv.slice(2)
+if (!binArg || !profileArg || !outArg) throw Error('DSH bin, installed web profile and disposable output dir required')
+const bin=resolve(binArg), profile=resolve(profileArg), root=resolve(outArg), source=process.cwd()
+await mkdir(root,{recursive:true})
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+const git=(dir,...args)=>execFileSync('git',['-C',dir,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+const exists=async p=>!!await stat(p).catch(()=>null)
+const hostVersion=JSON.parse(await readFile(resolve(bin,'../../package.json'),'utf8')).version
+const result={host:'DSH '+hostVersion+' real web composition',node:process.version,commit:git(source,'rev-parse','HEAD'),provider:'local deterministic text and tool-use fixture, no external model',steps:[]}
+function pass(name,details={}){result.steps.push({name,...details});console.log('PASS',name,JSON.stringify(details))}
+const running=[], providers=[], proxies=[]
+const states={}
+const listen=async server=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));return server.address().port}
+const read=async req=>{const chunks=[];for await(const b of req)chunks.push(b);return Buffer.concat(chunks)}
+const endpoint=server=> 'http://127.0.0.1:'+server.address().port
+let sequence=0
+function mock(name,ws){
+  let requests=0, bashCalls=0, reportCalls=0
+  const server=createServer(async(req,res)=>{
+    try{
+      const body=JSON.parse((await read(req)).toString()||'{}')
+      if(req.method!=='POST'||!req.url.includes('/messages')){res.writeHead(404);res.end('{}');return}
+      requests++
+      const tools=body.tools??[], messages=body.messages??[], json=JSON.stringify(messages)
+      const title=json.match(/TEAM_[A-Z0-9_]+/)?.[0]
+      const tId=json.match(/t-team-[a-f0-9]{32}/)?.[0]
+      const toolUses=messages.flatMap(m=>Array.isArray(m.content)?m.content.filter(c=>c.type==='tool_use'):[])
+      const bash=tools.find(t=>t.name==='bash'), report=tools.find(t=>t.name==='taskboard_execution_report')
+      const priorBash=toolUses.some(t=>t.name==='bash'), priorReport=toolUses.some(t=>t.name==='taskboard_execution_report')
+      let block={type:'text',text:'Deterministic team fixture done.'}, stop='end_turn'
+      if(title&&tId&&bash&&!priorBash){
+        bashCalls++;stop='tool_use'
+        const dir=join(ws,'.dsh-worktrees',tId)
+        const marker='sentinel-'+title+'.txt'
+        const cmd="set -eu; printf '%s\\n' '"+name+"' >> '"+marker+"'; git add '"+marker+"'; git commit -m 'team fixture "+title+"' ; printf 'TEAM_BASH_OK\\n'"
+        block={type:'tool_use',id:'toolu_team_'+(++sequence),name:'bash',input:{command:cmd,description:'Write synthetic team test marker and commit',workdir:dir}}
+      }else if(title&&report&&!priorReport){
+        reportCalls++;stop='tool_use'
+        block={type:'tool_use',id:'toolu_team_'+(++sequence),name:'taskboard_execution_report',input:{summary:'Deterministic fixture for '+title+' on '+name,changedFiles:['sentinel-'+title+'.txt'],checks:['Synthetic host tool fixture'],artifacts:[],risk:'No external model used'}}
+      }
+      console.log('MODEL',name,JSON.stringify({title,hasBash:!!bash,hasReport:!!report,priorBash,priorReport,block:block.type,tool:block.name}))
+      const send=(type,body)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...body})+'\n\n')
+      res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
+      send('message_start',{message:{id:'msg_'+(++sequence),type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:100,output_tokens:0}}})
+      if(block.type==='tool_use'){
+        send('content_block_start',{index:0,content_block:{...block,input:{}}})
+        send('content_block_delta',{index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify(block.input)}})
+      } else send('content_block_start',{index:0,content_block:block})
+      send('content_block_stop',{index:0});send('message_delta',{delta:{stop_reason:stop,stop_sequence:null},usage:{output_tokens:20}});send('message_stop',{});res.end()
+    }catch(e){console.error('MODEL_ERROR',name,String(e));if(!res.headersSent)res.writeHead(500);res.end('{}')}
+  })
+  providers.push(server)
+  return {server, stats:()=>({requests,bashCalls,reportCalls})}
+}
+async function setup(name){
+  const home=join(root,name,'dsh'),ws=join(root,name,'repo'),xdg=join(root,name,'home')
+  assert.equal(await exists(home),false,'Use a fresh output directory')
+  await mkdir(ws,{recursive:true});await mkdir(join(home,'storages'),{recursive:true})
+  git(ws,'init','-b','main');git(ws,'config','user.name','Team Test');git(ws,'config','user.email','test@example.invalid')
+  await writeFile(join(ws,'.gitignore'),'.dsh-worktrees/\n');await writeFile(join(ws,'base.txt'),'BASE '+name+'\n')
+  git(ws,'add','.');git(ws,'commit','-m','fixture baseline')
+  await cp(profile,join(home,'profiles','web'),{recursive:true,dereference:false})
+  const installed=join(home,'profiles','web','node_modules','dsh-taskboard')
+  await cp(join(source,'lib'),join(installed,'lib'),{recursive:true,force:true})
+  // A real installed plugin composition with the just-built branch artifacts.
+  const time=new Date().toISOString(), workspaceId='ws-'+name
+  await writeFile(join(home,'storages/workspace.json'),JSON.stringify({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[workspaceId],archivedSessionIds:[],pinnedSessionIds:[]},tables:{workspaces:{[workspaceId]:{path:ws,title:'Team fixture '+name,sessionIds:[],createdAt:time,updatedAt:time}}}}))
+  await writeFile(join(home,'dsh-taskboard.json'),JSON.stringify({schemaVersion:1,revision:0,settings:{defaultIsolation:'worktree'},tasks:[]}))
+  const model=mock(name,ws);await listen(model.server)
+  const host={name,home,ws,workspaceId,xdg,model}
+  states[name]=host;return host
+}
+async function boot(host){
+  const {name,home,ws,xdg,model}=host
+  const child=spawn(process.execPath,[bin,'web','--host','127.0.0.1','--port','0','--no-open'],{cwd:ws,env:{PATH:process.env.PATH,HOME:xdg,XDG_DATA_HOME:join(xdg,'data'),XDG_CONFIG_HOME:join(xdg,'config'),XDG_CACHE_HOME:join(xdg,'cache'),DSH_HOME:home,LANG:'C.UTF-8',DEEPSEEK_BASE_URL:endpoint(model.server),DEEPSEEK_API_KEY:'synthetic-test-only-not-an-api-key',NO_PROXY:'127.0.0.1,localhost'},stdio:['ignore','pipe','pipe']})
+  host.child=child;running.push(child);let log='',err=''
+  child.stdout.on('data',c=>log+=c);child.stderr.on('data',c=>err+=c)
+  host.logs=()=>log+'\n'+err
+  let match
+  for(let i=0;i<300;i++){match=log.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[A-Za-z0-9_-]+)/);if(match)break;if(child.exitCode!==null)throw Error(name+' host exited '+child.exitCode+' '+err);await sleep(100)}
+  assert.ok(match,name+' startup: '+err)
+  const url=new URL(match[1]), landing=await fetch(url,{redirect:'manual'});assert.equal(landing.status,303)
+  const Cookie=landing.headers.getSetCookie().map(x=>x.split(';')[0]).join('; ');assert.ok(Cookie);await landing.arrayBuffer()
+  host.origin=url.origin;host.cookie=Cookie
+  host.req=async(path,body,allowError=false)=>{
+    const r=await fetch(host.origin+'/dsh-taskboard'+path,{signal:AbortSignal.timeout(25000),headers:{Cookie,...body!==undefined?{'content-type':'application/json'}:{}},...body!==undefined?{method:'POST',body:JSON.stringify(body)}:{}})
+    const data=await r.json()
+    if(!allowError&&!data.ok)throw Error(name+' '+path+' '+r.status+' '+JSON.stringify(data))
+    return {status:r.status,ok:data.ok,value:data.value,error:data.error}
+  }
+  host.get=async path=>(await host.req(path)).value
+  host.post=async(path,body)=>(await host.req(path,body)).value
+  host.team=async(action,body,allowError=false)=>action?host.req('/team/'+action,body,allowError):host.req('/team')
+  assert.ok((await host.get('/workspaces')).some(w=>w.id===host.workspaceId))
+}
+async function stop(host){
+  if(host.child&&host.child.exitCode===null&&host.child.signalCode===null){host.child.kill('SIGTERM');await Promise.race([once(host.child,'exit'),sleep(3000)]);if(host.child.exitCode===null&&host.child.signalCode===null){host.child.kill('SIGKILL');await once(host.child,'exit')}}
+  await writeFile(join(root,host.name+'-host.log'),(host.logs?.()??'').replace(/token=[^\s]+/g,'token=[REDACTED]'))
+}
+const snapshot=async host=>(await host.get('/team')).state
+const getCard=async(leader,id)=>(await snapshot(leader)).cards.find(c=>c.id===id)
+async function waitFor(fn,description,ms=60000){
+  const end=Date.now()+ms;let value
+  while(Date.now()<end){value=await fn();if(value)return value;await sleep(400)}
+  throw Error('Timed out '+description+'; last '+JSON.stringify(value))
+}
+const create=async(leader,title,lane,opts={})=>(await leader.team('create',{requestId:randomUUID(),title,project:'sample',description:'Synthetic host validation',prompt:'Write a marker and use the execution report tool',checklist:[],lane,...opts})).value
+const run=async(host,c,allowError=false,workspaceId=host.workspaceId)=>host.team('run',{id:c.id,ifVersion:c.version,workspaceId},allowError)
+const mirror=async(host,id)=>{
+  const team=await host.get('/team');const job=team.jobs.find(j=>j.cardId===id)
+  assert.ok(job,'local job link')
+  return host.get('/tasks/'+job.localId)
+}
+const review=async(leader,id)=>waitFor(async()=>{const c=await getCard(leader,id);return c.status==='in_review'?c:null},'review '+id)
+const reportCheck=(c,name)=>{assert.equal(c.result.outcome,'succeeded');assert.ok(c.result.report?.summary?.includes('on '+name),JSON.stringify(c.result))}
+try{
+  const [L,A,B]=await Promise.all(['Leader','A','B'].map(setup))
+  await Promise.all([L,A,B].map(boot))
+  const local=await L.get('/team');assert.equal(local.mode,'local');assert.equal(local.connected,false)
+  const portProbe=createServer();const port=await listen(portProbe);await new Promise(r=>portProbe.close(r))
+  await L.team('config',{mode:'server',port})
+  const base='http://127.0.0.1:'+port
+  const ia=(await L.team('invite',{name:'A'})).value,ib=(await L.team('invite',{name:'B'})).value
+  let drop=false, dropped=0
+  const proxy=createServer(async(req,res)=>{
+    try{
+      const body=await read(req)
+      const upstream=await fetch(base+req.url,{method:req.method,headers:{authorization:req.headers.authorization??'','content-type':'application/json'},body})
+      const data=await upstream.text()
+      if(drop&&req.url==='/v1/report'&&upstream.ok){dropped++;res.destroy();return}
+      res.writeHead(upstream.status,{'content-type':'application/json'});res.end(data)
+    }catch{res.destroy()}
+  })
+  proxies.push(proxy);await listen(proxy)
+  await A.team('config',{mode:'client',url:endpoint(proxy),token:ia.token})
+  await B.team('config',{mode:'client',url:base,token:ib.token})
+  const privateA=await create(L,'TEAM_PRIVATE_A',ia.id), privateB=await create(L,'TEAM_PRIVATE_B',ib.id)
+  assert.deepEqual((await snapshot(A)).cards.map(c=>c.id),[privateA.id])
+  assert.deepEqual((await snapshot(B)).cards.map(c=>c.id),[privateB.id])
+  assert.equal((await run(B,privateA,true)).status,404)
+  assert.ok(!JSON.stringify(await A.get('/team')).includes(ia.token))
+  pass('real Leader/A/B DSH hosts, isolated private lanes and known-ID rejection')
+  // First private delivery automatically shares its report; lose server ack.
+  drop=true
+  const first=await run(A,privateA)
+  assert.ok(first.ok)
+  const aReview=await review(L,privateA.id);reportCheck(aReview,'A')
+  await waitFor(()=>dropped>0,'first report acknowledgment dropped')
+  const am=await mirror(A,privateA.id), apath=am.executions.at(-1).worktreePath
+  assert.equal((await A.req('/tasks/'+am.id+'/move',{status:'done',ifVersion:am.version},true)).status,403)
+  assert.equal((await A.req('/tasks/'+am.id+'/run',{},true)).ok,false)
+  assert.equal((await getCard(L,privateA.id)).status,'in_review')
+  assert.equal((await readFile(join(apath,'sentinel-TEAM_PRIVATE_A.txt'),'utf8')).trim(),'A')
+  assert.equal(await exists(join(B.ws,'.dsh-worktrees',am.id,'sentinel-TEAM_PRIVATE_A.txt')),false)
+  const beforeRestart=A.model.stats();const firstExecution=am.executions.at(-1).id
+  await stop(A);drop=false;await boot(A)
+  await waitFor(async()=>{const j=(await A.get('/team')).jobs.find(j=>j.cardId===privateA.id);return j?.phase==='synced'?j:null},'durable report replay')
+  const replay=await getCard(L,privateA.id)
+  assert.equal(replay.version,aReview.version);assert.equal(replay.result.executionId,firstExecution);assert.deepEqual(A.model.stats(),beforeRestart)
+  pass('private A actual DSH Bash + structured report; lost ACK and member restart resend once, no duplicate run',{dropped,beforeRestart})
+  await run(B,privateB);const bReview=await review(L,privateB.id);reportCheck(bReview,'B')
+  const bm=await mirror(B,privateB.id);assert.equal((await readFile(join(bm.executions.at(-1).worktreePath,'sentinel-TEAM_PRIVATE_B.txt'),'utf8')).trim(),'B')
+  assert.equal((await L.team('accept',{id:privateB.id,ifVersion:bReview.version})).value.status,'done')
+  await waitFor(async()=> (await mirror(B,privateB.id)).status==='done','B acceptance sync')
+  pass('Leader directs B; B local Agent executes and Leader acceptance syncs')
+  // Leader rejects A; retry must preserve the original worktree on startup failure.
+  await writeFile(join(apath,'extra.txt'),'one\n');git(apath,'add','extra.txt');git(apath,'commit','-m','second retained commit')
+  await writeFile(join(apath,'extra.txt'),'one\ndirty\n');await writeFile(join(apath,'untracked.txt'),'untracked\n')
+  const head=git(apath,'rev-parse','HEAD'), dirty=git(apath,'status','--porcelain'), beforeFail=A.model.stats()
+  const returned=(await L.team('reject',{id:privateA.id,ifVersion:replay.version,requestId:randomUUID(),text:'Please continue safely'})).value
+  const badMapping=await run(A,returned,true,'missing-workspace')
+  assert.equal(badMapping.status,400);assert.equal((await getCard(L,privateA.id)).status,'todo')
+  await A.post('/tasks/'+am.id+'/update',{ifVersion:(await A.get('/tasks/'+am.id)).version,presetId:'fixture-missing-preset'})
+  await run(A,returned,true)
+  const failed=await waitFor(async()=>{const c=await getCard(L,privateA.id);return c.status==='todo'&&c.result?.outcome==='failed'?c:null},'startup failure report')
+  assert.equal(failed.assignee,ia.id);assert.equal(failed.dispatch,'settled');assert.deepEqual(A.model.stats(),beforeFail)
+  assert.equal(git(apath,'rev-parse','HEAD'),head);assert.equal(git(apath,'status','--porcelain'),dirty)
+  assert.equal(await readFile(join(apath,'untracked.txt'),'utf8'),'untracked\n')
+  pass('unmapped workspace fails before claim; invalid local preset fails before model, preserves dirty retained worktree and original member')
+  await A.post('/tasks/'+am.id+'/update',{ifVersion:(await A.get('/tasks/'+am.id)).version,presetId:null})
+  await run(A,failed)
+  const aAgain=await review(L,privateA.id);reportCheck(aAgain,'A')
+  assert.ok(git(apath,'merge-base','--is-ancestor',head,'HEAD')==='');assert.equal(await readFile(join(apath,'untracked.txt'),'utf8'),'untracked\n')
+  assert.equal((await L.team('accept',{id:privateA.id,ifVersion:aAgain.version})).value.status,'done')
+  await waitFor(async()=> (await mirror(A,privateA.id)).status==='done','A revised acceptance')
+  pass('Leader sends back to original member; valid retry preserves commits/dirty/untracked and reaches acceptance')
+  // Public claim race. Only the winning client will dispatch a model.
+  const pub=await create(L,'TEAM_PUBLIC','public')
+  const beforeA=A.model.stats(),beforeB=B.model.stats()
+  const sa=(await snapshot(A)).cards.find(c=>c.id===pub.id),sb=(await snapshot(B)).cards.find(c=>c.id===pub.id)
+  assert.ok(sa&&sb)
+  const race=await Promise.all([run(A,sa,true),run(B,sb,true)])
+  assert.equal(race.filter(r=>r.ok).length,1,JSON.stringify(race))
+  const final=await review(L,pub.id)
+  const winner=final.assignee===ia.id?A:B,loser=winner===A?B:A
+  reportCheck(final,winner.name)
+  assert.deepEqual(loser.model.stats(),loser===A?beforeA:beforeB)
+  const pm=await mirror(winner,pub.id);assert.equal((await readFile(join(pm.executions.at(-1).worktreePath,'sentinel-TEAM_PUBLIC.txt'),'utf8')).trim(),winner.name)
+  assert.equal((await loser.get('/team')).jobs.some(j=>j.cardId===pub.id),false)
+  pass('public job visible to both; concurrent claim starts only winner and report is shared',{winner:winner.name})
+  await L.team('accept',{id:pub.id,ifVersion:final.version})
+  // Opt-in automatic execution for a named local project, with public
+  // Leader assignment, not auto-claiming unassigned public tasks.
+  await A.team('mapping',{project:'sample',workspaceId:A.workspaceId,auto:true})
+  const unassigned=await create(L,'TEAM_UNASSIGNED','public')
+  const assigned=await create(L,'TEAM_AUTO_ASSIGNED','public',{assignee:ia.id,backlog:true})
+  const bBeforeAuto=B.model.stats()
+  await L.team('publish',{id:assigned.id,ifVersion:assigned.version})
+  const automatic=await review(L,assigned.id);reportCheck(automatic,'A')
+  assert.equal((await getCard(L,unassigned.id)).status,'todo')
+  assert.deepEqual(B.model.stats(),bBeforeAuto)
+  await L.team('accept',{id:assigned.id,ifVersion:automatic.version})
+  await A.team('mapping',{project:'sample',workspaceId:A.workspaceId,auto:false})
+  pass('authorized auto mapping executes public Leader assignment, never unassigned public cards')
+  if (process.env.TEAM_GUI_CHROMIUM) {
+    const {default: puppeteer}=await import('puppeteer-core')
+    const browser=await puppeteer.launch({executablePath:process.env.TEAM_GUI_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
+    try {
+      const page=await browser.newPage()
+      await page.setViewport({width:1440,height:900})
+      const errors=[]; page.on('pageerror',err=>errors.push(String(err)))
+      for(const cookie of L.cookie.split('; ')){const eq=cookie.indexOf('=');await browser.setCookie({name:cookie.slice(0,eq),value:cookie.slice(eq+1),domain:'127.0.0.1',path:'/'})}
+      await page.goto(L.origin,{waitUntil:'domcontentloaded'})
+      // Dismiss the stock first-run Preview Notice in our disposable profile.
+      try {
+        await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||'')),{timeout:5000})
+        await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||''))?.click())
+      } catch { /* notice was already acknowledged */ }
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/Task board|任务看板/.test(b.textContent||'')||/Task board|任务看板/.test(b.getAttribute('title')||'')),{timeout:30000})
+      await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>/Task board|任务看板/.test(b.textContent||'')||/Task board|任务看板/.test(b.getAttribute('title')||''))?.click())
+      await page.waitForSelector('.dsh-atb-board',{timeout:30000})
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-toolbar button')).find(b=>/Team collaboration|团队协作/.test(b.textContent||''))?.click())
+      await page.waitForSelector('.dsh-atb-team-card',{timeout:30000})
+      const names=await page.$$eval('.dsh-atb-team-card strong',els=>els.map(e=>e.textContent))
+      assert.ok(names.includes('TEAM_PRIVATE_A')&&names.includes('TEAM_PRIVATE_B')&&names.includes('TEAM_PUBLIC'))
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team-card')).find(b=>b.textContent?.includes('TEAM_PRIVATE_A'))?.click())
+      await page.waitForSelector('.dsh-atb-team-report',{timeout:10000})
+      assert.match(await page.$eval('.dsh-atb-team-report',e=>e.textContent),/Deterministic fixture for TEAM_PRIVATE_A/)
+      await page.screenshot({path:join(root,'team-gui.png')})
+      const titleInput=await page.$('input[placeholder="Task title"], input[placeholder="任务标题"]')
+      const projectInput=await page.$('input[placeholder^="Project key"], input[placeholder^="项目标识"]')
+      assert.ok(titleInput&&projectInput)
+      await titleInput.type('TEAM_GUI_TASK')
+      await projectInput.type('sample')
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team button')).find(b=>/^Create team task$|^创建团队任务$/.test(b.textContent?.trim()||''))?.click())
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dsh-atb-team-card strong')).some(e=>e.textContent==='TEAM_GUI_TASK'),{timeout:15000})
+      assert.ok((await snapshot(L)).cards.some(c=>c.title==='TEAM_GUI_TASK'))
+      assert.deepEqual(errors,[])
+      pass('real DSH browser sidebar, team panel, report detail and GUI-created card with no page errors')
+    } finally { await browser.close() }
+  }
+  const normal=await L.post('/tasks',{title:'Local ordinary card',workspaceId:L.workspaceId,urgency:'normal',isolation:'none'})
+  assert.ok(normal.id);assert.equal((await snapshot(L)).cards.some(c=>c.title==='Local ordinary card'),false)
+  await L.team('revoke',{memberId:ib.id})
+  await waitFor(async()=> (await B.get('/team')).connected===false,'revocation reflected')
+  const bRead=await fetch(base+'/v1/state',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+ib.token},body:JSON.stringify({deviceId:randomUUID()})})
+  assert.equal(bRead.status,401)
+  pass('local-only task remains local; member credential revocation fail-closed')
+  result.model=Object.fromEntries(Object.entries(states).map(([name,h])=>[name,h.model.stats()]))
+  await writeFile(join(root,'results.json'),JSON.stringify(result,null,2))
+  console.log('TEAM_REAL_DSH_PASS',result.steps.length)
+}finally{
+  for(const host of Object.values(states))await stop(host).catch(console.error)
+  for(const s of [...providers,...proxies]){s.closeAllConnections();await new Promise(r=>s.close(r))}
+}

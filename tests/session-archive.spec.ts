@@ -33,6 +33,7 @@ describe('session archive → task archive', () => {
     const session = { kind: 'agent' as const, sessionId: 'sess-1' }
     const store = await setup([
       task({ id: 't-review', createdBy: session }),
+      task({ id: 't-team-review', createdBy: session, teamLink: { serverId: 'server', cardId: 'remote-card', attempt: 'attempt-1' } }),
       task({ id: 't-done', status: 'done', createdBy: session }),
       task({ id: 't-canceled', status: 'canceled', createdBy: session }),
       task({ id: 't-todo', status: 'todo', createdBy: session }),
@@ -55,7 +56,7 @@ describe('session archive → task archive', () => {
     expect(byId('t-canceled').status).toBe('archived')
     expect(isArchivedAccepted(byId('t-canceled'))).toBe(false)
     const untouched: Record<string, string> = {
-      't-todo': 'todo', 't-progress': 'in_progress', 't-other': 'in_review',
+      't-team-review': 'in_review', 't-todo': 'todo', 't-progress': 'in_progress', 't-other': 'in_review',
       't-history': 'in_review', 't-trashed': 'in_review',
     }
     for (const [id, status] of Object.entries(untouched)) expect(byId(id).status).toBe(status)

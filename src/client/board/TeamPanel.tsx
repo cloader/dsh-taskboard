@@ -1,0 +1,180 @@
+import { useEffect, useRef, useState } from 'react'
+import type { TeamCard, TeamLocalState, TeamMode } from '../../shared/team.ts'
+import { useT } from '../i18n/runtime.ts'
+
+async function request<T>(action?: string, body?: unknown): Promise<T> {
+  const response = await fetch('/dsh-taskboard/team' + (action ? '/' + action : ''), {
+    ...(action ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
+    signal: AbortSignal.timeout(15000),
+  })
+  const data = await response.json()
+  if (!response.ok || !data.ok) throw new Error(data.error?.message ?? 'Team request failed')
+  return data.value as T
+}
+const button = 'dsh-atb-btn'
+const requestId = () => globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+export function TeamPanel({ onClose }: { onClose: () => void }) {
+  const t = useT()
+  const [view, setView] = useState<TeamLocalState>()
+  const [mode, setMode] = useState<TeamMode>('local')
+  const [url, setUrl] = useState('')
+  const [token, setToken] = useState('')
+  const [port, setPort] = useState('18680')
+  const [name, setName] = useState('')
+  const [invite, setInvite] = useState('')
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [project, setProject] = useState('')
+  const [checklist, setChecklist] = useState('')
+  const [lane, setLane] = useState('public')
+  const [assignee, setAssignee] = useState('')
+  const [detailAssignee, setDetailAssignee] = useState('')
+  const [backlog, setBacklog] = useState(false)
+  const [filter, setFilter] = useState('all')
+  const [selected, setSelected] = useState('')
+  const [workspace, setWorkspace] = useState('')
+  const [auto, setAuto] = useState(false)
+  const [comment, setComment] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const loading = useRef(false)
+  const initialized = useRef(false)
+  const active = useRef(true)
+  const nonce = useRef(requestId())
+  const commentNonce = useRef(requestId())
+
+  const refresh = async () => {
+    const state = await request<TeamLocalState>()
+    if (!active.current) return
+    setView(state)
+    if (!initialized.current) {
+      initialized.current = true
+      setMode(state.mode); setUrl(state.serverUrl ?? ''); setPort(String(state.port ?? 18680))
+    }
+  }
+  useEffect(() => {
+    active.current = true
+    const poll = () => {
+      if (loading.current) return
+      loading.current = true
+      void refresh().catch(e => { if (active.current) setError(String(e.message ?? e)) }).finally(() => { loading.current = false })
+    }
+    poll()
+    const timer = setInterval(poll, 3000)
+    return () => { active.current = false; clearInterval(timer) }
+  }, [])
+  const act = async (action: string, body: Record<string, unknown>, onSuccess?: (value: unknown) => void) => {
+    if (busy) return
+    setBusy(true); loading.current = true; setError('')
+    try {
+      const value = await request(action, body)
+      onSuccess?.(value)
+      await refresh()
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    finally { setBusy(false); loading.current = false }
+  }
+  const state = view?.state
+  const members = state?.members ?? []
+  const memberName = (id?: string) => id ? members.find(m => m.id === id)?.name ?? id : t('team.unassigned')
+  const cards = (state?.cards ?? []).filter(c => filter === 'all' || c.lane === filter)
+  const card = state?.cards.find(c => c.id === selected)
+  const choose = (c: TeamCard) => {
+    setSelected(c.id); setComment(''); commentNonce.current = requestId()
+    setWorkspace(view?.mappings[c.project]?.workspaceId ?? '')
+    setAuto(view?.mappings[c.project]?.auto ?? false)
+    setDetailAssignee(c.assignee ?? '')
+  }
+  const taskAction = (action: string, extra: Record<string, unknown> = {}) => {
+    if (!card) return
+    void act(action, { id: card.id, ifVersion: card.version, ...extra })
+  }
+  const shareComment = (action: 'comment' | 'reject') => {
+    if (!card || !comment.trim()) return
+    void act(action, { id: card.id, ifVersion: card.version, text: comment, requestId: commentNonce.current }, () => {
+      setComment(''); commentNonce.current = requestId()
+    })
+  }
+  const job = view?.jobs.find(j => j.cardId === card?.id && j.attempt === card?.attempt)
+  const leader = view?.mode === 'server'
+  const member = view?.mode === 'client'
+  return <div className="dsh-atb-modal-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+    <div className="dsh-atb-modal dsh-atb-team" role="dialog" aria-modal="true" aria-label={t('team.title')}>
+      <div className="dsh-atb-modal-head"><div className="dsh-atb-modal-headtext"><h3>{t('team.title')}</h3><p>{t('team.hint')}</p></div>
+        <button type="button" className="dsh-atb-modal-close" onClick={onClose}>✕</button></div>
+      <div className="dsh-atb-modal-body dsh-atb-team-body">
+        <section className="dsh-atb-team-config">
+          <label className="dsh-atb-field"><span>{t('team.mode')}</span><select value={mode} onChange={e => setMode(e.target.value as TeamMode)}>
+            {(['local', 'server', 'client'] as const).map(m => <option key={m} value={m}>{t(`team.${m}`)}</option>)}</select></label>
+          {mode === 'server' && <label className="dsh-atb-field"><span>{t('team.listen')}</span><input type="number" value={port} onChange={e => setPort(e.target.value)} min={1024} max={65535}/><small>{t('team.tls')}</small></label>}
+          {mode === 'client' && <><label className="dsh-atb-field"><span>{t('team.url')}</span><input value={url} placeholder="https://team.example.net" onChange={e => setUrl(e.target.value)}/></label>
+            <label className="dsh-atb-field"><span>{t('team.credential')}</span><input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)}/></label></>}
+          <button className={button} disabled={busy || !view} onClick={() => void act('config', { mode, ...(mode === 'server' ? { port: Number(port) } : mode === 'client' ? { ...(url !== view?.serverUrl ? { url } : {}), ...(token ? { token } : {}) } : {}) }, () => { setInvite(''); setToken(''); setSelected(''); setFilter('all') })}>{t('team.save')}</button>
+          {view && <small>{t(`team.${view.mode}`)} · {view.mode === 'local' ? t('team.off') : view.connected ? t('team.online') : t('team.offline')}</small>}
+          {view?.mode === 'client' && <button className={button} disabled={busy} onClick={() => { if (window.confirm(t('team.detachConfirm'))) void act('detach', { confirm: true }, () => { setMode('local'); setSelected(''); setFilter('all') }) }}>{t('team.detach')}</button>}
+        </section>
+        {(error || view?.error) && <p className="dsh-atb-error">{error || view?.error}</p>}
+        {leader && <>
+          <section className="dsh-atb-team-config">
+            <h4>{t('team.members')}</h4>
+            <div className="dsh-atb-team-row"><input placeholder={t('team.memberName')} value={name} onChange={e => setName(e.target.value)}/><button className={button} disabled={busy || !name.trim()} onClick={() => void act('invite', { name }, value => { setInvite((value as {token: string}).token); setName('') })}>{t('team.invite')}</button></div>
+            {invite && <label className="dsh-atb-field"><span>{t('team.inviteOnce')}</span><input readOnly value={invite} onFocus={e => e.target.select()}/><button className={button} onClick={() => setInvite('')}>{t('team.hide')}</button></label>}
+            {members.map(m => <div className="dsh-atb-team-row" key={m.id}><span>{m.name} {m.revoked ? t('team.revoked') : ''}</span>{!m.revoked && <button className={button} disabled={busy} onClick={() => { if (window.confirm(t('team.revokeConfirm'))) void act('revoke', { memberId: m.id }) }}>{t('team.revoke')}</button>}</div>)}
+          </section>
+          <section className="dsh-atb-team-config">
+            <h4>{t('team.create')}</h4>
+            <input placeholder={t('team.titleField')} value={title} onChange={e => setTitle(e.target.value)}/>
+            <input placeholder={t('team.project')} value={project} onChange={e => setProject(e.target.value)}/>
+            <textarea placeholder={t('team.description')} value={description} onChange={e => setDescription(e.target.value)}/>
+            <textarea placeholder={t('team.prompt')} value={prompt} onChange={e => setPrompt(e.target.value)}/>
+            <textarea placeholder={t('team.checklist')} value={checklist} onChange={e => setChecklist(e.target.value)}/>
+            <label>{t('team.lane')} <select value={lane} onChange={e => { setLane(e.target.value); setAssignee('') }}>
+              <option value="public">{t('team.public')}</option>{members.filter(m => !m.revoked).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+            {lane === 'public' && <label>{t('team.assignee')} <select value={assignee} onChange={e => setAssignee(e.target.value)}><option value="">{t('team.unassigned')}</option>{members.filter(m => !m.revoked).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>}
+            <label><input type="checkbox" checked={backlog} onChange={e => setBacklog(e.target.checked)}/> {t('team.backlog')}</label>
+            <button className={button} data-primary="true" disabled={busy || !title.trim() || !project.trim()} onClick={() => void act('create', { requestId: nonce.current, title, project, description, prompt, checklist: checklist.split('\n').map(s => s.trim()).filter(Boolean), lane, ...(assignee ? { assignee } : {}), backlog }, v => {
+              nonce.current = requestId(); setTitle(''); setDescription(''); setPrompt(''); setChecklist(''); setSelected((v as TeamCard).id)
+            })}>{t('team.create')}</button>
+          </section>
+        </>}
+        {(leader || member) && <>
+          <section className="dsh-atb-team-list">
+            <div className="dsh-atb-team-row"><h4>{t('team.tasks')}</h4><select aria-label={t('team.lane')} value={filter} onChange={e => setFilter(e.target.value)}>
+              <option value="all">{t('team.all')}</option><option value="public">{t('team.public')}</option>
+              {(leader ? members : members.filter(m => m.id === state?.memberId)).map(m => <option value={m.id} key={m.id}>{m.name}</option>)}</select></div>
+            {cards.map(c => <button key={c.id} className="dsh-atb-team-card" aria-pressed={selected === c.id} onClick={() => choose(c)}>
+              <strong>{c.title}</strong><small>{(c.dispatch === 'claimed' ? t('team.claimed') : t(`team.status.${c.status}`))} · {c.project} · {c.lane === 'public' ? t('team.public') : memberName(c.lane)} · {memberName(c.assignee)}</small></button>)}
+          </section>
+          {card && <section className="dsh-atb-team-config">
+            <h4>{card.title} · {(card.dispatch === 'claimed' ? t('team.claimed') : t(`team.status.${card.status}`))}</h4>
+            <small>{card.project} · {memberName(card.assignee)} · v{card.version}</small>
+            <div className="dsh-atb-team-text">{card.description}</div><div className="dsh-atb-team-text">{card.prompt}</div>
+            {!!card.checklist.length && <ul>{card.checklist.map((c, i) => <li key={i}>{card.result?.checklist[i]?.checked ? '✓ ' : '○ '}{c}</li>)}</ul>}
+            {card.progress?.blocked && <p>{t('team.blocked')}</p>}{card.progress?.waitingForHuman && <p>{t('team.waiting')}</p>}
+            {card.result && <div className="dsh-atb-team-report">
+              <strong>{t('team.report')} · {card.result.outcome}</strong>
+              {card.result.report ? <><p>{card.result.report.summary}</p>{(['changedFiles','checks','artifacts'] as const).map(k => <div key={k}><b>{t(`team.${k}`)}</b><ul>{card.result!.report![k].map((v,i) => <li key={i}>{v}</li>)}</ul></div>)}<p>{card.result.report.risk}</p></> : <p>{t('team.noReport')}</p>}
+            </div>}
+            {!!card.previousResults.length && <details><summary>{t('team.history')} ({card.previousResults.length})</summary>{card.previousResults.map(r => <p key={r.executionId}>{r.outcome}: {r.report?.summary ?? t('team.noReport')}</p>)}</details>}
+            {leader && <div className="dsh-atb-team-row">
+              {card.status === 'backlog' && <button className={button} disabled={busy} onClick={() => taskAction('publish')}>{t('team.publish')}</button>}
+              {card.lane === 'public' && ['todo','backlog'].includes(card.status) && <><select value={detailAssignee} onChange={e => setDetailAssignee(e.target.value)}><option value="">{t('team.unassigned')}</option>{members.filter(m => !m.revoked).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select><button className={button} disabled={busy} onClick={() => taskAction('assign', { assignee: detailAssignee })}>{t('team.assign')}</button></>}
+              {card.status === 'in_review' && <button className={button} data-primary="true" disabled={busy} onClick={() => { if (window.confirm(t('team.acceptConfirm'))) taskAction('accept') }}>{t('team.accept')}</button>}
+              {!['done','canceled'].includes(card.status) && <button className={button} disabled={busy} onClick={() => { if (window.confirm(t('team.cancelConfirm'))) taskAction('cancel') }}>{t('team.cancel')}</button>}
+            </div>}
+            {member && <><label className="dsh-atb-field"><span>{t('team.workspace')}</span><select value={workspace} onChange={e => setWorkspace(e.target.value)}><option value="">{t('team.chooseWorkspace')}</option>{view?.workspaces.map(w => <option key={w.id} value={w.id}>{w.title}</option>)}</select></label>
+              <label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)}/> {t('team.auto')}</label>
+              <button className={button} disabled={busy || !workspace || !view?.connected} onClick={() => { if (!auto || window.confirm(t('team.autoConfirm'))) void act('mapping', { project: card.project, workspaceId: workspace, auto }) }}>{t('team.map')}</button>
+              {((card.status === 'todo' && (!card.assignee || card.assignee === state?.memberId)) || (card.status === 'in_progress' && card.assignee === state?.memberId && (!job || job.phase === 'prepared'))) && <button className={button} data-primary="true" disabled={busy || !workspace || !view?.connected} onClick={() => { if (window.confirm(t('team.runConfirm'))) taskAction('run', { workspaceId: workspace }) }}>{t('team.run')}</button>}
+              {job && <small>{t('team.localExecution')}: {job.phase} {job.error ?? ''}</small>}
+            </>}
+            {card.comments.map(c => <div className="dsh-atb-team-text" key={c.author + c.id}><strong>{c.author === 'Leader' ? 'Leader' : memberName(c.author)}: </strong>{c.text}</div>)}
+            <textarea placeholder={t('team.comment')} value={comment} onChange={e => setComment(e.target.value)}/>
+            <div className="dsh-atb-team-row"><button className={button} disabled={busy || !comment.trim() || !view?.connected} onClick={() => shareComment('comment')}>{t('team.comment')}</button>
+              {leader && card.status === 'in_review' && <button className={button} disabled={busy || !comment.trim()} onClick={() => shareComment('reject')}>{t('team.reject')}</button>}</div>
+          </section>}
+        </>}
+      </div>
+    </div>
+  </div>
+}

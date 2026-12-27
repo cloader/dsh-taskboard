@@ -163,6 +163,10 @@ Available in any session. Project boundary: only sessions belonging to the task'
 - Agents can report or clear waits with `taskboard_update` using `waitingForHuman` and `waitingReason`. Describe the action needed without entering credentials. JSON backups preserve these fields; HTTP updates accept `waitingForHuman: null` to restore automatic recognition.
 - Review/done cards summarize the latest execution. Details foreground its report and acceptance checklist, with earlier reports in history. Verification notes are reported evidence, not a guarantee of success; some tasks require no file changes.
 
+### Team collaboration (experimental branch)
+
+Open **Team collaboration** to choose Local, Leader Server, or Member Client. The Leader can dispatch private tasks to members, publish public tasks for atomic claiming, or assign public tasks. Members map team projects to their own DSH workspaces, execute locally and send structured reports for Leader acceptance or return. Local remains the default. Use an HTTPS reverse proxy or secure tunnel for cross-device access; see [deployment and tests](docs/team-collaboration.md).
+
 ## Safety
 
 - **Acceptance authority belongs to humans**: agent calls moving a task to *done* are rejected by the code-level protocol gate (a prompt suggestion, not); held tasks cannot be preempted; cross-project claims are rejected.

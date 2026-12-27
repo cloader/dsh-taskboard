@@ -55,7 +55,7 @@ async function archiveTask(taskId: string, sessionId: string, deps: SessionArchi
 }
 
 function eligible(task: TaskRecord, sessionId: string): boolean {
-  return task.trashedAt === undefined
+  return !(task.teamLink && task.status === 'in_review') && task.trashedAt === undefined
     && ARCHIVEABLE_STATUSES.includes(task.status)
     && taskSessionId(task) === sessionId
 }
