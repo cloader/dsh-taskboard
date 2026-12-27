@@ -428,6 +428,14 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
 
       if (pathname === `${ROUTE_PREFIX}/team` || pathname.startsWith(`${ROUTE_PREFIX}/team/`)) {
         if (!options.team) { res.writeHead(404); res.end(); return }
+        // Match PR #136's local-only administration boundary. A peer can use
+        // only the separate member listener, never the DSH management route.
+        const host=req.headers.host??'', origin=req.headers.origin
+        if (req.headers['x-dsh-team'] !== '1' || !/^(localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(host)
+          || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress??'')
+          || (origin!==undefined && origin!=='http://'+host && origin!=='https://'+host)) {
+          teamJson(res,403,'Team management is local-only');return
+        }
         try {
           if (req.method === 'GET' && pathname === `${ROUTE_PREFIX}/team`) {
             teamJson(res, 200, await options.team.request('state'))

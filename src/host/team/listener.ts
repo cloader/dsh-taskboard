@@ -1,5 +1,6 @@
 import { createServer, type Server as HttpServer, type RequestListener } from 'node:http'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import { X509Certificate } from 'node:crypto'
 import { createSecureContext } from 'node:tls'
 import { isIP } from 'node:net'
 import { isAbsolute } from 'node:path'
@@ -68,9 +69,15 @@ async function tlsMaterial(files: TeamTlsFiles): Promise<{ cert: Buffer; key: Bu
 }
 export const preflightTeamListener = async (conf: TeamListenerConfig): Promise<void> => { if (conf.tls) await tlsMaterial(conf.tls) }
 
+const listenerPins = new WeakMap<TeamListenerServer,string>()
+export const teamListenerPin = (server?: TeamListenerServer) => server && listenerPins.get(server)
 export async function makeTeamListener(conf: TeamListenerConfig, onRequest: RequestListener): Promise<TeamListenerServer> {
   const options = { requestTimeout: 10000, headersTimeout: 5000, maxHeaderSize: 8192 }
-  return conf.tls ? createHttpsServer({ ...options, ...await tlsMaterial(conf.tls) }, onRequest) : createServer(options,onRequest)
+  if (!conf.tls) return createServer(options,onRequest)
+  const material = await tlsMaterial(conf.tls)
+  const server = createHttpsServer({ ...options, ...material }, onRequest)
+  listenerPins.set(server, new X509Certificate(material.cert).fingerprint256.replaceAll(':','').toUpperCase())
+  return server
 }
 export async function closeTeamListener(server: TeamListenerServer): Promise<void> {
   // SSE/keepalive requests must not hold a mode or TLS change open.

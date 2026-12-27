@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { closeTeamListener, makeTeamListener, validateTeamListener, type TeamListenerServer } from './listener.ts'
 import { normalizeExecutionReport, normalizeTitle, normalizePrompt, checklistFromTexts, normalizeBody } from '../../shared/protocol.ts'
-import type { TeamCard, TeamComment, TeamProgress, TeamDeliveryShare, TeamMember, TeamResult, TeamState, TeamTlsFiles } from '../../shared/team.ts'
+import type { TeamAdmission, TeamCard, TeamComment, TeamProgress, TeamDeliveryShare, TeamMember, TeamResult, TeamState, TeamTlsFiles } from '../../shared/team.ts'
 import { editJson, readJson } from './persistence.ts'
 import { TeamSyncCursors, TEAM_SYNC_VERSION } from './sync.ts'
 import { normalizeGitEvidence, normalizeDeliveryLinks, normalizeSharedPatch } from './delivery.ts'
@@ -13,7 +13,8 @@ type StoredMember = TeamMember & { tokenHash: string; deviceId?: string }
 // Private receipts, never returned by view() or member APIs. The session is
 // hashed to retain a local audit reference without exposing conversation IDs.
 type AgentDispatchReceipt = { cardId: string; inputHash: string; actorHash: string; at: number }
-type Ledger = { schema: 1; serverId: string; members: StoredMember[]; cards: TeamCard[]; agentDispatches?: Record<string, AgentDispatchReceipt>; deliveries?: Record<string, TeamDeliveryShare & { attempt: string; memberId: string }> }
+type StoredAdmission = Omit<TeamAdmission,'pairingCode'> & { tokenHash: string; deviceId: string }
+type Ledger = { admissions?: StoredAdmission[]; schema: 1; serverId: string; members: StoredMember[]; cards: TeamCard[]; agentDispatches?: Record<string, AgentDispatchReceipt>; deliveries?: Record<string, TeamDeliveryShare & { attempt: string; memberId: string }> }
 const initial = (): Ledger => ({ schema: 1, serverId: randomUUID(), members: [], cards: [] })
 export class TeamError extends Error {
   constructor(public readonly status: number, message: string) { super(message) }
@@ -34,8 +35,10 @@ const findMember = (ledger: Ledger, id: unknown): StoredMember =>
   ledger.members.find(m => m.id === id && !m.revoked) ?? reject(404, 'Member not found or revoked')
 function validateLedger(ledger: Ledger): void {
   if (ledger.schema !== 1 || typeof ledger.serverId !== 'string' || !Array.isArray(ledger.members) || !Array.isArray(ledger.cards)) reject(500, 'Invalid team ledger')
+  if (ledger.admissions !== undefined && (!Array.isArray(ledger.admissions) || ledger.admissions.length>500)) reject(500,'Invalid team admissions')
   if (ledger.agentDispatches !== undefined && (!ledger.agentDispatches || typeof ledger.agentDispatches !== 'object' || Array.isArray(ledger.agentDispatches))) reject(500, 'Invalid agent dispatch receipts')
 }
+const admissionView = ({tokenHash,deviceId:_deviceId,...value}: StoredAdmission): TeamAdmission => ({...value,pairingCode:tokenHash.slice(0,12).toUpperCase()})
 function visible(card: TeamCard, member: string): boolean { return card.status !== 'backlog' && !card.unpublishedCanceled && (card.lane === 'public' || card.lane === member) }
 function neverExecuted(c: TeamCard): boolean { return !c.attempt && !c.result && !c.previousResults.length && !c.reviewFeedback }
 function memberCard(card: TeamCard, member: string): TeamCard {
@@ -209,6 +212,40 @@ export class TeamAuthority {
     this.seen.set(m.id, Date.now())
     return m.id
   }
+  async admissions(): Promise<TeamAdmission[]> {
+    const ledger = await readJson(this.file, initial); validateLedger(ledger)
+    return (ledger.admissions ?? []).map(admissionView)
+  }
+  async pair(action: string, token: string, body: Record<string, unknown>): Promise<TeamAdmission> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return reject(401,'Invalid pairing credential')
+    const tokenHash = digest(token), deviceId = str(body,'deviceId',100)
+    if (!/^[a-f0-9-]{36}$/.test(deviceId)) return reject(400,'Invalid device identity')
+    if (action==='pair-status') {
+      const ledger=await readJson(this.file,initial);validateLedger(ledger)
+      const existing=(ledger.admissions??[]).find(a=>a.tokenHash===tokenHash)
+      if (!existing || existing.deviceId!==deviceId) return reject(404,'Pair request not found')
+      return admissionView(existing)
+    }
+    return this.write(ledger => {
+      validateLedger(ledger)
+      const list = ledger.admissions ??= []
+      const existing = list.find(a=>a.tokenHash===tokenHash)
+      if (existing && existing.deviceId!==deviceId) return reject(403,'Pairing device mismatch')
+      if (action==='pair-apply') {
+        if (existing) return admissionView(existing)
+        if (list.length>=500 || list.filter(a=>a.status==='pending').length>=100) return reject(409,'Pairing request limit reached')
+        // Non-active identity has no task API access. The token stays hashed.
+        const name=str(body,'name',64),device=str(body,'device',64)
+        if (/[\x00-\x1f\x7f]/.test(name+device)) return reject(400,'Invalid pairing name')
+        const item:StoredAdmission={id:randomUUID(),name,device,tokenHash,deviceId,status:'pending',submittedAt:Date.now()}
+        list.push(item);return admissionView(item)
+      }
+      if (!existing) return reject(404,'Pair request not found')
+      if (action==='pair-withdraw' && existing.status==='pending') existing.status='withdrawn'
+      if (action==='pair-withdraw' && existing.status!=='withdrawn') return reject(409,'Pairing no longer pending')
+      return admissionView(existing)
+    })
+  }
   async admin(action: string, body: Record<string, unknown>): Promise<unknown> {
     if (action === 'delivery-review') {
       const ledger = await readJson(this.file, initial)
@@ -224,6 +261,19 @@ export class TeamAuthority {
     return this.write(async ledger => {
       validateLedger(ledger)
       if (action === 'export') return exportTeamCards(ledger.cards, ledger.members, body, reject)
+      if (action === 'pair-approve' || action === 'pair-reject') {
+        const a=(ledger.admissions??[]).find(x=>x.id===body.id) ?? reject(404,'Pair request not found')
+        const status=action==='pair-approve'?'approved':'rejected'
+        if (a.status===status) return admissionView(a)
+        if (a.status!=='pending') return reject(409,'Pairing decision conflict')
+        if (action==='pair-approve') {
+          if (body.confirm !== true || typeof body.pairingCode !== 'string' || body.pairingCode.toUpperCase()!==a.tokenHash.slice(0,12).toUpperCase()) return reject(400,'Compare pairing code before approving')
+          if (ledger.members.length>=200 || ledger.members.some(m=>m.tokenHash===a.tokenHash)) return reject(409,'Member limit or duplicate credential')
+          a.memberId=randomUUID()
+          ledger.members.push({id:a.memberId,name:a.name,revoked:false,tokenHash:a.tokenHash,deviceId:a.deviceId})
+        }
+        a.status=status;return admissionView(a)
+      }
       if (action === 'invite') {
         const name = str(body, 'name')
         if (ledger.members.length >= 200) reject(400, 'Member limit reached')
@@ -244,7 +294,10 @@ export class TeamAuthority {
         const m = findMember(ledger, body.memberId)
         m.revoked = true
         this.seen.delete(m.id)
-        // Revoke access immediately; don't reassign possibly running work implicitly.
+        // Freeze possibly running grants. A human must verify the execution
+        // is stopped before releasing the public card or canceling it.
+        for (const a of ledger.admissions??[]) if (a.memberId===m.id) a.status='revoked'
+        for (const c of ledger.cards) if (c.assignee===m.id && !['done','canceled','backlog'].includes(c.status)) {c.frozen='revoked';bump(c)}
         return { revoked: true }
       }
       if (action === 'create') {
@@ -270,6 +323,22 @@ export class TeamAuthority {
       if (action === 'attachment-download') return downloadAttachment(this.file + '.attachments', c, body.attachmentId, reject)
       if (action === 'comment') { this.comment(c, 'Leader', body); return c }
       checkVersion(c, body)
+      if (action === 'verify-stop') {
+        if (c.frozen !== 'revoked' || body.confirm !== true || !c.assignee) return reject(409,'Explicit stop verification required')
+        const reason = str(body,'text',2000)
+        this.comment(c,'Leader',{...body,text:reason})
+        // Private work stays private; only a public lane can return to pool.
+        if (body.target==='pool' && c.lane==='public') {
+          if (c.result) c.previousResults.push(c.result)
+          if (c.previousResults.length>20) c.previousResults.shift()
+          c.status='todo';c.assignee=undefined;c.result=undefined
+        } else if (body.target==='cancel') c.status='canceled'
+        else return reject(400,'Invalid verified stop target')
+        delete c.frozen;delete c.attempt;delete c.dispatch;delete c.progress
+        if (ledger.deliveries) delete ledger.deliveries[c.id]
+        bump(c);return c
+      }
+      if (c.frozen) return reject(409,'Task frozen until human verifies stop')
       if (action === 'edit' && ['backlog','todo'].includes(c.status) && neverExecuted(c)) {
         // Preserve visibility/assignment and ID; edit only before the first grant.
         c.title = normalizeTitle(str(body, 'title'))
@@ -383,6 +452,7 @@ export class TeamAuthority {
       if (action === 'export') { const state = view(ledger, this.seen, member); return exportTeamCards(state.cards, state.members, body, reject) }
       const c = findCard(ledger, body.id)
       if (!visible(c, member)) return reject(404, 'Task not found')
+      if (c.frozen && action!=='attachment-download') return reject(409,'Task frozen until human verifies stop')
       if (action === 'attachment-upload') {
         if (c.assignee !== member) return reject(403, 'Only the assigned member or Leader may upload attachments')
         return uploadAttachment(this.file + '.attachments', ledger, c, member, body, reject)
@@ -509,15 +579,28 @@ export async function startTeamServer(authority: TeamAuthority, port: number, ho
   try { config = validateTeamListener(host, tls) } catch (err) { return reject(400, (err as Error).message) }
   await authority.initialize()
   const events = new TeamEventHub(authority, reject)
+  const pairBuckets=new Map<string,{at:number,count:number}>()
   let server: TeamListenerServer
   try { server = await makeTeamListener(config, (req, res) => {
     void (async () => {
-      const match = /^\/v1\/(state|claim|begin|release|report|progress|live|comment|delivery-share|attachment-upload|attachment-download|export|events)$/.exec(req.url ?? '')
+      const match = /^\/v1\/(state|claim|begin|release|report|progress|live|comment|delivery-share|attachment-upload|attachment-download|export|events|pair-apply|pair-status|pair-withdraw)$/.exec(req.url ?? '')
       if (!match) return reject(404, 'Unknown team operation')
+      if (req.headers.origin) return reject(403,'Peer API is host-to-host only')
+      if (match[1]!.startsWith('pair-')) {
+        const now=Date.now(),ip=req.socket.remoteAddress??''
+        for (const [key,bucket] of pairBuckets) if (now-bucket.at>60000) pairBuckets.delete(key)
+        if (!pairBuckets.has(ip)) {
+          if (pairBuckets.size>=512) return reject(429,'Pairing temporarily busy')
+          pairBuckets.set(ip,{at:now,count:0})
+        }
+        if (++pairBuckets.get(ip)!.count>120) return reject(429,'Pairing temporarily busy')
+      }
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
       if (!token) return reject(401, 'Member credential required')
       if (match[1] === 'events') return events.open(req, res, token)
-      const value = await authority.member(match[1]!, token, await teamBody(req, match[1]!))
+      if (match[1]!.startsWith('pair-') && !config.tls) return reject(403,'Direct HTTPS required for pairing')
+      const body=await teamBody(req,match[1]!)
+      const value = match[1]!.startsWith('pair-') ? await authority.pair(match[1]!,token,body) : await authority.member(match[1]!,token,body)
       teamJson(res, 200, value)
     })().catch(error => teamFailure(res, error))
   }) } catch (err) { events.close(); throw err }

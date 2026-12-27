@@ -1,9 +1,10 @@
+import { teamFetch } from './pin.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export type TeamEventTarget = { url: string; token: string; deviceId: string }
+export type TeamEventTarget = { url: string; token: string; deviceId: string; pin?: string }
 export type TeamEventNotice = 'wake' | 'revoked'
 export const sameEventTarget = (a: TeamEventTarget | undefined, b: TeamEventTarget | undefined): boolean =>
-  !!a && !!b && a.url === b.url && a.token === b.token && a.deviceId === b.deviceId
+  !!a && !!b && a.url === b.url && a.token === b.token && a.deviceId === b.deviceId && a.pin === b.pin
 
 /** Streaming fetch is deliberately outside TeamRuntime's serial lane. It
  * provides only a coalescible wake; all execution decisions remain in /state.
@@ -55,10 +56,10 @@ export class TeamEventClient {
     watchdog(5000)
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     try {
-      const response = await fetch(target.url + '/v1/events', {
+      const response = await teamFetch(target.url + '/v1/events', {
         method: 'GET', redirect: 'error', signal,
         headers: { authorization: 'Bearer ' + target.token, 'x-team-device-id': target.deviceId, accept: 'text/event-stream' },
-      })
+      }, target.pin)
       if (!this.active(controller)) { await response.body?.cancel().catch(() => {}); return }
       if (!response.ok || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? '') || !response.body) {
         // A proxy can reject SSE specifically: verify authorization via

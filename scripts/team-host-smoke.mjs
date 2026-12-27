@@ -124,7 +124,7 @@ async function boot(host){
   const Cookie=landing.headers.getSetCookie().map(x=>x.split(';')[0]).join('; ');assert.ok(Cookie);await landing.arrayBuffer()
   host.origin=url.origin;host.cookie=Cookie
   host.req=async(path,body,allowError=false)=>{
-    const r=await fetch(host.origin+'/dsh-taskboard'+path,{signal:AbortSignal.timeout(25000),headers:{Cookie,...body!==undefined?{'content-type':'application/json'}:{}},...body!==undefined?{method:'POST',body:JSON.stringify(body)}:{}})
+    const r=await fetch(host.origin+'/dsh-taskboard'+path,{signal:AbortSignal.timeout(25000),headers:{Cookie,'x-dsh-team':'1',...body!==undefined?{'content-type':'application/json'}:{}},...body!==undefined?{method:'POST',body:JSON.stringify(body)}:{}})
     const data=await r.json()
     if(!allowError&&!data.ok)throw Error(name+' '+path+' '+r.status+' '+JSON.stringify(data))
     return {status:r.status,ok:data.ok,value:data.value,error:data.error}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TeamCard, TeamLocalState, TeamMode } from '../../shared/team.ts'
+import type { TeamCard, TeamEndpoint, TeamLocalState, TeamMode } from '../../shared/team.ts'
 import { useT } from '../i18n/runtime.ts'
 import { TeamDelivery, TeamGitFacts } from './TeamDelivery.tsx'
 import { teamCardMatches } from '../../shared/team-assets.ts'
@@ -7,7 +7,8 @@ import { TeamAttachments, TeamExportButtons } from './TeamAssets.tsx'
 
 async function request<T>(action?: string, body?: unknown): Promise<T> {
   const response = await fetch('/dsh-taskboard/team' + (action ? '/' + action : ''), {
-    ...(action ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
+    headers: { 'x-dsh-team':'1', ...(action ? {'content-type':'application/json'} : {}) },
+    ...(action ? { method: 'POST', body: JSON.stringify(body ?? {}) } : {}),
     signal: AbortSignal.timeout(15000),
   })
   const data = await response.json()
@@ -27,6 +28,11 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
   const [tlsEnabled, setTlsEnabled] = useState(false)
   const [tlsCertPath, setTlsCertPath] = useState('')
   const [tlsKeyPath, setTlsKeyPath] = useState('')
+  const [discoverable,setDiscoverable]=useState(false)
+  const [discovered,setDiscovered]=useState<TeamEndpoint[]>([])
+  const [pin,setPin]=useState('')
+  const [pairName,setPairName]=useState('')
+  const [pairDevice,setPairDevice]=useState('')
   const [name, setName] = useState('')
   const [invite, setInvite] = useState('')
   const [title, setTitle] = useState('')
@@ -62,7 +68,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
       initialized.current = true
       setMode(state.mode); setUrl(state.serverUrl ?? ''); setPort(String(state.port ?? 18680))
       setBindHost(state.listener?.host ?? '127.0.0.1'); setTlsEnabled(!!state.listener?.tls)
-      setTlsCertPath(state.listener?.tls?.certPath ?? ''); setTlsKeyPath(state.listener?.tls?.keyPath ?? '')
+      setDiscoverable(!!state.discoverable);setPin(state.pinned??'');setTlsCertPath(state.listener?.tls?.certPath ?? ''); setTlsKeyPath(state.listener?.tls?.keyPath ?? '')
     }
   }
   useEffect(() => {
@@ -92,7 +98,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
   const cards = (state?.cards ?? []).filter(c => (filter === 'all' || c.lane === filter)
     && (statusFilter === 'all' || c.status === statusFilter)
     && teamCardMatches(c, search, memberName))
-  const label = (c: TeamCard) => c.dispatch === 'claimed' ? t('team.claimed') : c.dispatch === 'starting' ? t('team.starting') : t(`team.status.${c.status}`)
+  const label = (c: TeamCard) => c.frozen ? t('team.frozen') : c.dispatch === 'claimed' ? t('team.claimed') : c.dispatch === 'starting' ? t('team.starting') : t(`team.status.${c.status}`)
   const editable = (c: TeamCard) => ['todo','backlog'].includes(c.status) && !c.attempt && !c.previousResults.length && !c.result && !c.reviewFeedback
   const card = state?.cards.find(c => c.id === selected)
   const choose = (c: TeamCard) => {
@@ -131,13 +137,25 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
               <label className="dsh-atb-field"><span>{t('team.certPath')}</span><input value={tlsCertPath} autoComplete="off" onChange={e => setTlsCertPath(e.target.value)}/></label>
               <label className="dsh-atb-field"><span>{t('team.keyPath')}</span><input value={tlsKeyPath} autoComplete="off" onChange={e => setTlsKeyPath(e.target.value)}/></label>
             </>}
+            {tlsEnabled && <label><input type="checkbox" checked={discoverable} onChange={e=>setDiscoverable(e.target.checked)}/> {t('team.discoveryToggle')}</label>}
+            {view?.fingerprint && <label className="dsh-atb-field"><span>{t('team.fingerprint')}</span><input readOnly value={view.fingerprint} onFocus={e=>e.target.select()}/></label>}
             <small>{t('team.tls')}</small>
           </>}
-          {mode === 'client' && <><label className="dsh-atb-field"><span>{t('team.url')}</span><input value={url} placeholder="https://team.example.net" onChange={e => setUrl(e.target.value)}/></label>
-            <label className="dsh-atb-field"><span>{t('team.credential')}</span><input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)}/></label></>}
+          {mode === 'client' && <><label className="dsh-atb-field"><span>{t('team.url')}</span><input value={url} placeholder="https://team.example.net" onChange={e => {setUrl(e.target.value);setPin('')}}/></label>
+            <label className="dsh-atb-field"><span>{t('team.credential')}</span><input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)}/></label>
+            <button className={button} disabled={busy} onClick={()=>void act('discover',{},v=>setDiscovered(v as TeamEndpoint[]))}>{t('team.discover')}</button>
+            {discovered.map(endpoint=><button key={endpoint.serverId+endpoint.endpoint} className={button} onClick={()=>{setUrl(endpoint.endpoint);setPin(endpoint.proof)}}>{endpoint.name} · {endpoint.endpoint}</button>)}
+            <button className={button} disabled={busy||!url.startsWith('https:')} onClick={()=>void act('pair-probe',{url},v=>setPin(String(v)))}>{t('team.probePin')}</button>
+            <label className="dsh-atb-field"><span>{t('team.fingerprint')}</span><input value={pin} onChange={e=>setPin(e.target.value)} placeholder="SHA-256"/></label>
+            {!view?.connected && (!view?.pairing || ['rejected','withdrawn','revoked'].includes(view.pairing.status)) && <><input placeholder={t('team.memberName')} value={pairName} onChange={e=>setPairName(e.target.value)}/><input placeholder={t('team.pairDevice')} value={pairDevice} onChange={e=>setPairDevice(e.target.value)}/>
+              <button className={button} disabled={busy||!pin||!pairName.trim()||!pairDevice.trim()} onClick={()=>{if(window.confirm(t('team.confirmFingerprint')+'\n'+pin)) void act('pair-apply',{url,pin,name:pairName,device:pairDevice,confirm:true})}}>{t('team.apply')}</button></>}
+            {view?.pairing && <div><small>{t('team.pairCode')}: {view.pairing.pairingCode} · {t(`team.pair.${view.pairing.status}`)}</small></div>}
+            {view?.mode==='client' && !view.state && view.pinned && (!view.pairing||view.pairing.status==='pending') && <button className={button} disabled={busy} onClick={()=>void act('pair-withdraw',{})}>{t('team.withdraw')}</button>}
+          </>}
           <button className={button} disabled={busy || !view} onClick={() => {
+            if (mode==='client' && pin && pin!==view?.pinned && !window.confirm(t('team.confirmFingerprint')+'\n'+pin)) return
             if (mode === 'server' && bindHost !== '127.0.0.1' && bindHost !== '::1' && !window.confirm(t('team.exposeConfirm'))) return
-            void act('config', { mode, ...(mode === 'server' ? { port: Number(port), bindHost, tlsEnabled, ...(tlsEnabled ? { tlsCertPath, tlsKeyPath } : {}) } : mode === 'client' ? { ...(url !== view?.serverUrl ? { url } : {}), ...(token ? { token } : {}) } : {}) }, () => { setInvite(''); setToken(''); setSelected(''); setEdit(undefined); setFilter('all') })
+            void act('config', { mode, ...(mode === 'server' ? { port: Number(port), bindHost, tlsEnabled, discoverable:tlsEnabled&&discoverable, ...(tlsEnabled ? { tlsCertPath, tlsKeyPath } : {}) } : mode === 'client' ? { ...(url !== view?.serverUrl ? { url } : {}), ...(token ? { token } : {}), ...(pin&&pin!==view?.pinned ? {pin} : {}) } : {}) }, () => { setInvite(''); setToken(''); setSelected(''); setEdit(undefined); setFilter('all') })
           }}>{t('team.save')}</button>
           {view && <small>{t(`team.${view.mode}`)} · {view.mode === 'local' ? t('team.off') : view.connected ? t('team.online') : t('team.offline')}</small>}
           {view?.mode === 'client' && view.connected && <small>{t(view.eventsConnected ? 'team.liveConnected' : 'team.pollFallback')}</small>}
@@ -150,6 +168,11 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             <h4>{t('team.members')}</h4>
             <div className="dsh-atb-team-row"><input placeholder={t('team.memberName')} value={name} onChange={e => setName(e.target.value)}/><button className={button} disabled={busy || !name.trim()} onClick={() => void act('invite', { name }, value => { setInvite((value as {token: string}).token); setName('') })}>{t('team.invite')}</button></div>
             {invite && <label className="dsh-atb-field"><span>{t('team.inviteOnce')}</span><input readOnly value={invite} onFocus={e => e.target.select()}/><button className={button} onClick={() => setInvite('')}>{t('team.hide')}</button></label>}
+            {(view?.admissions??[]).filter(a=>a.status==='pending').map(a=><div key={a.id} className="dsh-atb-team-row">
+              <span>{a.name} · {a.device} · {t('team.pairCode')}: {a.pairingCode}</span>
+              <button className={button} disabled={busy} onClick={()=>{if(window.confirm(t('team.comparePair')+'\n'+a.pairingCode))void act('pair-approve',{id:a.id,pairingCode:a.pairingCode,confirm:true})}}>{t('team.approveApply')}</button>
+              <button className={button} disabled={busy} onClick={()=>void act('pair-reject',{id:a.id})}>{t('team.rejectApply')}</button>
+            </div>)}
             {members.map(m => {
               const owned = (state?.cards ?? []).filter(c => c.assignee === m.id)
               return <div className="dsh-atb-team-row" key={m.id}>
@@ -211,7 +234,11 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             </div>}
             {card.result && <TeamDelivery key={card.id + ':' + card.attempt + ':' + card.result.executionId} card={card} leader={leader} own={member && card.assignee === state?.memberId} connected={view?.connected === true}/>}
             {!!card.previousResults.length && <details><summary>{t('team.history')} ({card.previousResults.length})</summary>{card.previousResults.map(r => <div key={r.executionId}><p>{r.outcome}: {r.report?.summary ?? t('team.noReport')}</p>{r.gitEvidence && (leader || card.assignee === state?.memberId) && <TeamGitFacts evidence={r.gitEvidence}/>}</div>)}</details>}
-            {leader && <div className="dsh-atb-team-row">
+            {leader && card.frozen && <div className="dsh-atb-team-row"><small>{t('team.frozenWarning')}</small>
+              {card.lane==='public' && <button className={button} disabled={busy||!comment.trim()} onClick={()=>{if(window.confirm(t('team.verifyStop')))taskAction('verify-stop',{confirm:true,target:'pool',text:comment,requestId:commentNonce.current})}}>{t('team.verifyPool')}</button>}
+              <button className={button} disabled={busy||!comment.trim()} onClick={()=>{if(window.confirm(t('team.verifyStop')))taskAction('verify-stop',{confirm:true,target:'cancel',text:comment,requestId:commentNonce.current})}}>{t('team.verifyCancel')}</button>
+            </div>}
+            {leader && !card.frozen && <div className="dsh-atb-team-row">
               {editable(card) && <button className={button} disabled={busy} onClick={() => setEdit({ id: card.id, version: card.version, title: card.title, project: card.project, description: card.description, prompt: card.prompt, checklist: card.checklist.join('\n') })}>{t('team.edit')}</button>}
               {card.status === 'backlog' && <button className={button} disabled={busy} onClick={() => taskAction('publish')}>{t('team.publish')}</button>}
               {card.lane === 'public' && editable(card) && <><select value={detailAssignee} onChange={e => setDetailAssignee(e.target.value)}><option value="">{t('team.unassigned')}</option>{members.filter(m => !m.revoked).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select><button className={button} disabled={busy} onClick={() => taskAction('assign', { assignee: detailAssignee })}>{t('team.assign')}</button></>}
@@ -232,17 +259,17 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             </div>}
             {member && <><label className="dsh-atb-field"><span>{t('team.workspace')}</span><select value={workspace} onChange={e => setWorkspace(e.target.value)}><option value="">{t('team.chooseWorkspace')}</option>{view?.workspaces.map(w => <option key={w.id} value={w.id}>{w.title}</option>)}</select></label>
               <label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)}/> {t('team.auto')}</label>
-              <button className={button} disabled={busy || !workspace || !view?.connected} onClick={() => { if (!auto || window.confirm(t('team.autoConfirm'))) void act('mapping', { project: card.project, workspaceId: workspace, auto }) }}>{t('team.map')}</button>
+              <button className={button} disabled={busy || !!card.frozen || !workspace || !view?.connected} onClick={() => { if (!auto || window.confirm(t('team.autoConfirm'))) void act('mapping', { project: card.project, workspaceId: workspace, auto }) }}>{t('team.map')}</button>
               {view?.mappings[card.project] && <button className={button} disabled={busy} onClick={() => void act('unmap', {project:card.project}, () => setAuto(false))}>{t('team.unmap')}</button>}
               {card.lane === 'public' && card.status === 'in_progress' && card.dispatch === 'claimed' && card.assignee === state?.memberId && !card.previousResults.length && (!job || job.phase === 'prepared') && <button className={button} disabled={busy || !view?.connected} onClick={() => { if (window.confirm(t('team.releaseConfirm'))) taskAction('release') }}>{t('team.release')}</button>}
-              {((card.status === 'todo' && (!card.assignee || card.assignee === state?.memberId)) || (card.status === 'in_progress' && card.assignee === state?.memberId && (!job || job.phase === 'prepared'))) && <button className={button} data-primary="true" disabled={busy || !workspace || !view?.connected} onClick={() => { if (window.confirm(t('team.runConfirm'))) taskAction('run', { workspaceId: workspace }) }}>{t('team.run')}</button>}
+              {((card.status === 'todo' && (!card.assignee || card.assignee === state?.memberId)) || (card.status === 'in_progress' && card.assignee === state?.memberId && (!job || job.phase === 'prepared'))) && <button className={button} data-primary="true" disabled={busy || !!card.frozen || !workspace || !view?.connected} onClick={() => { if (window.confirm(t('team.runConfirm'))) taskAction('run', { workspaceId: workspace }) }}>{t('team.run')}</button>}
               {displayJob && <small>{t('team.localExecution')}: {displayJob.phase} {displayJob.error ?? ''}</small>}
               {displayJob?.liveError && <p className="dsh-atb-error">{t('team.liveSyncWarning')}: {displayJob.liveError}</p>}
             </>}
             {card.comments.map(c => <div className="dsh-atb-team-text" key={c.author + c.id}><strong>{c.author === 'Leader' ? 'Leader' : memberName(c.author)}{c.source === 'agent' ? ' · ' + t('team.agentComment') : ''}: </strong>{c.text}</div>)}
             <textarea placeholder={t('team.comment')} value={comment} onChange={e => setComment(e.target.value)}/>
-            <div className="dsh-atb-team-row"><button className={button} disabled={busy || !comment.trim() || !view?.connected} onClick={() => shareComment('comment')}>{t('team.comment')}</button>
-              {leader && card.status === 'in_review' && <button className={button} disabled={busy || !comment.trim()} onClick={() => shareComment('reject')}>{t('team.reject')}</button>}</div>
+            <div className="dsh-atb-team-row"><button className={button} disabled={busy || !!card.frozen || !comment.trim() || !view?.connected} onClick={() => shareComment('comment')}>{t('team.comment')}</button>
+              {leader && !card.frozen && card.status === 'in_review' && <button className={button} disabled={busy || !comment.trim()} onClick={() => shareComment('reject')}>{t('team.reject')}</button>}</div>
           </section>}
         </>}
       </div>

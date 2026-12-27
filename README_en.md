@@ -402,3 +402,5 @@ Thanks to [@timacek](https://github.com/timacek) for the reports and reproductio
 - Fall back to a new conversation when a scheduled bound session cannot be reused (#49).
 
 > 📜 For the complete history of earlier versions, see [changelog.md](changelog.md).
+
+**Team onboarding (integrated #136):** opt-in LAN mDNS discovery with direct HTTPS, exact fingerprint verification and explicit human pairing approval. Revocation freezes potentially running work until a human verifies the stop. Manage teams through the local loopback DSH UI.

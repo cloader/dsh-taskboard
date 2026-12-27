@@ -4,7 +4,7 @@ import { useT } from '../i18n/runtime.ts'
 
 async function deliveryRequest<T>(action: string, body: unknown): Promise<T> {
   const res = await fetch('/dsh-taskboard/team/' + action, { method: 'POST',
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) })
+    headers: { 'content-type': 'application/json','x-dsh-team':'1' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) })
   const json = await res.json()
   if (!res.ok || !json.ok) throw new Error(json.error?.message ?? 'Delivery request failed')
   return json.value as T

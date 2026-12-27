@@ -1,7 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { defaultTeamListener, parseTeamListener, preflightTeamListener, type TeamListenerServer } from './listener.ts'
+import { createHash, randomUUID, randomBytes } from 'node:crypto'
+import { defaultTeamListener, parseTeamListener, preflightTeamListener, teamListenerPin, type TeamListenerServer } from './listener.ts'
+import { isIPv4 } from 'node:net'
+import { advertise, discover } from '../team-discovery.ts'
+import { normalizePin, probeTeamPin, teamFetch } from './pin.ts'
 import { join } from 'node:path'
-import type { TeamCard, TeamLocalState, TeamMapping, TeamMode, TeamResult, TeamState, TeamListenerConfig } from '../../shared/team.ts'
+import type { TeamAdmission, TeamCard, TeamLocalState, TeamMapping, TeamMode, TeamResult, TeamState, TeamListenerConfig } from '../../shared/team.ts'
 import { checklistFromTexts, defaultIsolationOf, newCommentId, type TaskRecord } from '../../shared/protocol.ts'
 import type { TaskStore } from '../store.ts'
 import type { ExecutionService } from '../execution.ts'
@@ -15,7 +18,7 @@ import { TeamEventClient, sameEventTarget, type TeamEventTarget, type TeamEventN
 import { TeamOfflineSnapshot, type TeamOfflineIdentity } from './offline.ts'
 
 type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[]; checklistNotes?: (string | null)[] } }
-type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[]; offlineSnapshotBlocked?: true }
+type Config = { pin?: string; discoverable?: boolean; pairRequest?: { name: string; device: string }; pairing?: TeamAdmission; schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[]; offlineSnapshotBlocked?: true }
 const initial = (): Config => ({ schema: 1, deviceId: randomUUID(), mode: 'local', port: 18680, mappings: {}, jobs: [] })
 const hash = (x: string) => createHash('sha256').update(x).digest('hex')
 const isPending = (j: Job) => j.phase === 'prepared' || j.phase === 'dispatched'
@@ -26,11 +29,11 @@ function checkUrl(raw: unknown): string {
     throw new TeamError(400, 'HTTPS required outside loopback; no URL credentials or query')
   return u.href.replace(/\/$/, '')
 }
-async function remote<T>(url: string, token: string, action: string, body: unknown): Promise<T> {
-  const response = await fetch(url + '/v1/' + action, {
+async function remote<T>(url: string, token: string, action: string, body: unknown, pin?: string): Promise<T> {
+  const response = await teamFetch(url + '/v1/' + action, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
-  })
+  }, pin).catch(err => { throw new TeamError(502, err instanceof Error && /fingerprint|certificate/.test(err.message) ? err.message : 'Team connection unavailable') })
   const reader = response.body?.getReader()
   if (!reader) throw new TeamError(502, 'Empty team response')
   const chunks: Uint8Array[] = []; let size = 0
@@ -56,6 +59,9 @@ export class TeamRuntime {
   private authority: TeamAuthority
   private file: string
   private server?: TeamListenerServer
+  private advertisement?: () => void
+  private advertisedKey?: string
+  private discoveryError?: string
   private timer?: ReturnType<typeof setInterval>
   private lane: Promise<unknown> = Promise.resolve()
   private cache?: TeamState
@@ -99,7 +105,7 @@ export class TeamRuntime {
       if (this.disposed) { closeTeamServer(this.server); return }
       this.timer = setInterval(() => this.wakeClient(), 2500)
       this.timer.unref?.()
-      this.notifyLeaderAvailability()
+      this.notifyLeaderAvailability(); await this.refreshDiscovery()
     })
     void this.ready.catch(() => { this.error = 'Team configuration or listener unavailable' })
   }
@@ -133,6 +139,44 @@ export class TeamRuntime {
   leaderAgentDispatch(sessionId: string, body: Record<string, unknown>): Promise<{ card: TeamCard; replayed: boolean }> {
     return this.serial(async () => { this.requireLeaderAgent(sessionId); return this.authority.agentDispatch(sessionId, body) })
   }
+  private async refreshDiscovery(): Promise<void> {
+    const pin=teamListenerPin(this.server), host=this.config.listener?.host
+    const enabled=!this.disposed && this.leaderAvailable() && this.config.discoverable && pin && host && isIPv4(host) && host!=='127.0.0.1'
+    const key=enabled?host+':'+this.config.port+':'+pin:undefined
+    if (key && key===this.advertisedKey) return
+    this.advertisement?.();this.advertisement=undefined;this.advertisedKey=undefined;this.discoveryError=undefined
+    if (!enabled) return
+    try {
+      const state=await this.authority.state()
+      const stop=await advertise({serverId:state.serverId,name:'DSH Taskboard',proof:pin!,endpoint:'https://'+host+':'+this.config.port})
+      if (this.disposed || !this.leaderAvailable()) stop()
+      else {this.advertisement=stop;this.advertisedKey=key}
+    } catch {this.discoveryError='LAN discovery unavailable; use manual HTTPS address'}
+  }
+  private async applyPair(body:Record<string,unknown>): Promise<void> {
+    if (this.config.mode==='server' || this.config.jobs.some(isPending) || this.hasRunningLocalJob() || this.config.memberId && this.config.mode==='client') throw new TeamError(409,'Detach existing team before applying')
+    if (body.confirm!==true) throw new TeamError(400,'Verify Leader fingerprint before applying')
+    const url=checkUrl(body.url),pin=normalizePin(body.pin)
+    if (!url.startsWith('https:')) throw new TeamError(400,'Pairing requires HTTPS')
+    const name=body.name,device=body.device
+    if (typeof name!=='string'||!name.trim()||name.length>64||typeof device!=='string'||!device.trim()||device.length>64) throw new TeamError(400,'Name and device required')
+    if (this.config.pairRequest && (!this.config.pairing || this.config.pairing.status==='pending')) throw new TeamError(409,'Withdraw existing pairing request first')
+    const next={...this.config,mode:'client' as const,url,pin,token:randomBytes(32).toString('base64url'),pairRequest:{name:name.trim(),device:device.trim()},pairing:undefined,serverId:undefined,memberId:undefined,mappings:{},jobs:[]}
+    // Persist first so an acknowledged-lost request retries the same identity.
+    await this.save(next);await this.clearCache();await this.tickPair()
+  }
+  private async tickPair(): Promise<void> {
+    if (!this.config.pairRequest || !this.config.token || !this.config.url || !this.config.pin) return
+    const old=this.config.pairing
+    if (old && ['rejected','withdrawn','revoked'].includes(old.status)) return
+    const pair=await this.call<TeamAdmission>(old?'pair-status':'pair-apply',this.config.pairRequest)
+    if (pair.status==='approved') {
+      await this.configure({mode:'client',url:this.config.url,token:this.config.token,pin:this.config.pin})
+      return
+    }
+    if (JSON.stringify(old)!==JSON.stringify(pair)) await this.save({...this.config,pairing:pair})
+    this.error=undefined
+  }
   private async save(next: Config): Promise<void> { await atomicJson(this.file, next); this.config = next }
   private async patchJob(attempt: string, patch: Partial<Job>): Promise<void> {
     const next = structuredClone(this.config)
@@ -142,15 +186,15 @@ export class TeamRuntime {
   }
   private async call<T>(action: string, body: unknown): Promise<T> {
     if (!this.config.url || !this.config.token) throw new TeamError(400, 'Client is not connected')
-    return remote<T>(this.config.url, this.config.token, action, { ...(body as Record<string, unknown>), deviceId: this.config.deviceId })
+    return remote<T>(this.config.url, this.config.token, action, { ...(body as Record<string, unknown>), deviceId: this.config.deviceId }, this.config.pin)
   }
   private eventTarget(): TeamEventTarget | undefined {
     const { mode, url, token, deviceId } = this.config
-    return mode === 'client' && url && token && deviceId ? { url, token, deviceId } : undefined
+    return mode === 'client' && url && token && deviceId ? { url, token, deviceId, pin: this.config.pin } : undefined
   }
   private offlineIdentity(): TeamOfflineIdentity | undefined {
     const target = this.eventTarget(), { serverId, memberId } = this.config
-    return target && serverId && memberId ? { serverId, memberId, url: target.url, deviceId: target.deviceId, credentialHash: hash(target.token) } : undefined
+    return target && serverId && memberId ? { serverId, memberId, url: target.url, deviceId: target.deviceId, credentialHash: hash(target.token + (target.pin ? ':'+target.pin : '')) } : undefined
   }
   private wakeClient(fromEvent = false): void {
     if (this.disposed || this.config.mode !== 'client') return
@@ -266,14 +310,16 @@ export class TeamRuntime {
       if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new TeamError(400, 'Invalid invitation credential')
       // Durably choose the device identity before binding an invitation remotely.
       await this.save(this.config)
-      const raw = await remote<unknown>(url, token, 'state', { deviceId: next.deviceId, sync: TEAM_SYNC_VERSION })
+      const pin = body.pin===undefined ? next.pin : normalizePin(body.pin)
+      const raw = await remote<unknown>(url, token, 'state', { deviceId: next.deviceId, sync: TEAM_SYNC_VERSION }, pin)
       try { initialSnapshot = applyTeamSync(raw) } catch { throw new TeamError(502, 'Invalid team state') }
       const state = initialSnapshot.state
       if (next.serverId !== state.serverId || next.memberId !== state.memberId) {
         if (pending || active) throw new TeamError(409, 'Pending jobs require the same server/member identity')
         next.jobs = []; next.mappings = {}
       }
-      next.url = url; next.token = token; next.serverId = state.serverId; next.memberId = state.memberId
+      next.url = url; next.token = token; next.pin=pin; next.serverId = state.serverId; next.memberId = state.memberId
+      delete next.pairRequest; delete next.pairing
     }
     if (mode === 'server') {
       const port = Number(body.port ?? next.port)
@@ -282,6 +328,9 @@ export class TeamRuntime {
       const previous = this.config.listener ?? defaultTeamListener()
       try { next.listener = parseTeamListener(body, previous); await preflightTeamListener(next.listener) }
       catch (err) { throw new TeamError(400, err instanceof Error ? err.message : 'Invalid team listener settings') }
+      if (body.discoverable!==undefined && typeof body.discoverable!=='boolean') throw new TeamError(400,'Invalid discovery setting')
+      next.discoverable=body.discoverable===undefined?next.discoverable:body.discoverable
+      if (next.discoverable && (!next.listener.tls || !isIPv4(next.listener.host) || next.listener.host==='127.0.0.1')) throw new TeamError(400,'LAN discovery requires direct HTTPS on LAN IPv4 address')
       const changed = port !== this.config.port || JSON.stringify(next.listener) !== JSON.stringify(previous)
       if (!this.server?.listening || changed) {
         // Same-port address/TLS changes may overlap the previous socket. Preflight
@@ -500,6 +549,7 @@ export class TeamRuntime {
   private async tick(): Promise<void> {
     if (this.config.mode !== 'client') return
     try {
+      if (this.config.pairRequest) {await this.tickPair();return}
       const state = await this.refresh()
       // Auto dispatch is deliberately single-slot per member. Manual runs
       // are still explicit. Don't start a wave of agents on reconnect.
@@ -520,26 +570,38 @@ export class TeamRuntime {
   private async localState(): Promise<TeamLocalState> {
     if (this.config.mode === 'server' && this.server?.listening) this.cache = await this.authority.state()
     if (this.config.mode === 'client') await this.tick()
-    return { mode: this.config.mode, port: this.config.port, listener: this.config.listener ?? defaultTeamListener(), serverUrl: this.config.url,
+    return { mode: this.config.mode, port: this.config.port, fingerprint:teamListenerPin(this.server), discoverable:!!this.advertisedKey, pinned:this.config.pin, pairing:this.config.pairing, admissions:this.config.mode==='server'&&this.server?.listening?await this.authority.admissions():undefined, listener: this.config.listener ?? defaultTeamListener(), serverUrl: this.config.url,
       connected: this.config.mode === 'server' ? this.server?.listening === true : this.config.mode === 'client' && this.cache !== undefined && this.error === undefined,
-      error: this.error, state: this.cache, cachedAt: this.cachedAt, eventsConnected: this.config.mode === 'client' && this.events.connected, mappings: this.config.mappings,
+      error: this.error ?? this.discoveryError, state: this.cache, cachedAt: this.cachedAt, eventsConnected: this.config.mode === 'client' && this.events.connected, mappings: this.config.mappings,
       workspaces: this.workspaces.list().map(({ id, title }) => ({ id, title })),
       jobs: this.config.jobs.map(({ cardId, attempt, localId, phase, error, liveError }) => ({ cardId, attempt, localId, phase, error, liveError })) }
   }
   request(action: string, body: Record<string, unknown> = {}): Promise<unknown> {
     return this.serial(async () => {
+      if (action==='discover') return discover()
+      if (action==='pair-probe') return probeTeamPin(checkUrl(body.url))
+      if (action==='pair-apply') {await this.applyPair(body);return this.localState()}
+      if (action==='pair-withdraw') {
+        if (!this.config.pairRequest) throw new TeamError(409,'No pending pairing')
+        // Apply then withdraw same durable identity if initial reply was lost.
+        if (!this.config.pairing) await this.call('pair-apply',this.config.pairRequest)
+        const pairing=await this.call<TeamAdmission>('pair-withdraw',{})
+        await this.save({...this.config,pairing});return this.localState()
+      }
       if (action === 'config') {
-        try { await this.configure(body) } finally { this.notifyLeaderAvailability() }
+        if (this.config.pairRequest && (!this.config.pairing || this.config.pairing.status==='pending')) throw new TeamError(409,'Withdraw pending pairing before changing mode')
+        try { await this.configure(body) } finally { this.notifyLeaderAvailability();await this.refreshDiscovery() }
         return this.localState()
       }
       if (action === 'state') return this.localState()
       if (action === 'detach') {
+        if (this.config.pairRequest && (!this.config.pairing || this.config.pairing.status==='pending')) throw new TeamError(409,'Withdraw pending pairing before detaching')
         if (this.config.mode !== 'client' || body.confirm !== true) throw new TeamError(400, 'Explicit client detach confirmation required')
         await this.store.syncFromDisk()
         if (this.hasRunningLocalJob()) throw new TeamError(409, 'Stop local running tasks before detaching')
         const next = structuredClone(this.config)
         for (const job of next.jobs.filter(isPending)) { job.phase = 'stale'; job.error = 'Locally detached by owner; unsent result retained' }
-        next.mode = 'local'; await this.save(next); await this.clearCache(); this.error = undefined
+        next.mode = 'local'; delete next.pairRequest;delete next.pairing;delete next.pin;delete next.token;delete next.memberId;delete next.serverId;await this.save(next); await this.clearCache(); this.error = undefined
         return this.localState()
       }
       if (this.config.mode === 'server') {
@@ -602,5 +664,5 @@ export class TeamRuntime {
       throw new TeamError(403, 'Leader-only operation')
     })
   }
-  dispose(): void { this.disposed = true; this.notifyLeaderAvailability(); this.leaderListeners.clear(); if (this.timer) clearInterval(this.timer); this.events.stop(); closeTeamServer(this.server); this.server?.closeAllConnections() }
+  dispose(): void { this.disposed = true;this.advertisement?.();this.advertisement=undefined; this.notifyLeaderAvailability(); this.leaderListeners.clear(); if (this.timer) clearInterval(this.timer); this.events.stop(); closeTeamServer(this.server); this.server?.closeAllConnections() }
 }

@@ -1,6 +1,8 @@
 import type { ExecutionReport } from './protocol.ts'
 import type { TeamAttachment } from './team-assets.ts'
 
+export interface TeamEndpoint { serverId: string; name: string; proof: string; endpoint: string }
+export interface TeamAdmission { id: string; name: string; device: string; pairingCode: string; status: 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'revoked'; submittedAt: number; memberId?: string }
 export type TeamMode = 'local' | 'server' | 'client'
 export type TeamStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
 export interface TeamMember { id: string; name: string; revoked: boolean; lastSeenAt?: number }
@@ -58,6 +60,7 @@ export interface TeamCard {
   /** A canceled unpublished draft remains Leader-only. */
   unpublishedCanceled?: true
   version: number
+  frozen?: 'revoked'
   attempt?: string
   dispatch?: 'claimed' | 'starting' | 'running' | 'settled'
   result?: TeamResult
@@ -83,6 +86,11 @@ export interface TeamListenerConfig { host: string; tls?: TeamTlsFiles }
 export interface TeamLocalState {
   /** Local management view only; never sent to members by the network authority. */
   listener?: TeamListenerConfig
+  fingerprint?: string
+  discoverable?: boolean
+  admissions?: TeamAdmission[]
+  pairing?: TeamAdmission
+  pinned?: string
   mode: TeamMode
   serverUrl?: string
   port?: number
