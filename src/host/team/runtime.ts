@@ -479,7 +479,7 @@ export class TeamRuntime {
         return released
       }
       if (action === 'run') return this.claimAndRun(body.id, body.ifVersion, body.workspaceId)
-      if (action === 'comment') return this.call('comment', body)
+      if (['comment','attachment-upload','attachment-download','export'].includes(action)) return this.call(action, body)
       if (action === 'sync') return this.localState()
       throw new TeamError(403, 'Leader-only operation')
     })

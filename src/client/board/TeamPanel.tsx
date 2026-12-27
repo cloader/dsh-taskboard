@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { TeamCard, TeamLocalState, TeamMode } from '../../shared/team.ts'
 import { useT } from '../i18n/runtime.ts'
 import { TeamDelivery, TeamGitFacts } from './TeamDelivery.tsx'
+import { teamCardMatches } from '../../shared/team-assets.ts'
+import { TeamAttachments, TeamExportButtons } from './TeamAssets.tsx'
 
 async function request<T>(action?: string, body?: unknown): Promise<T> {
   const response = await fetch('/dsh-taskboard/team' + (action ? '/' + action : ''), {
@@ -89,7 +91,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
   const memberName = (id?: string) => id ? members.find(m => m.id === id)?.name ?? id : t('team.unassigned')
   const cards = (state?.cards ?? []).filter(c => (filter === 'all' || c.lane === filter)
     && (statusFilter === 'all' || c.status === statusFilter)
-    && (!search.trim() || [c.title, c.project, memberName(c.assignee)].some(x => x.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))))
+    && teamCardMatches(c, search, memberName))
   const label = (c: TeamCard) => c.dispatch === 'claimed' ? t('team.claimed') : c.dispatch === 'starting' ? t('team.starting') : t(`team.status.${c.status}`)
   const editable = (c: TeamCard) => ['todo','backlog'].includes(c.status) && !c.attempt && !c.previousResults.length && !c.result && !c.reviewFeedback
   const card = state?.cards.find(c => c.id === selected)
@@ -183,6 +185,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
                 {(['backlog','todo','in_progress','in_review','done','canceled'] as const).map(s => <option key={s} value={s}>{t(`team.status.${s}`)}</option>)}
               </select><small>{cards.length} / {state?.cards.length ?? 0}</small>
             </div>
+            <TeamExportButtons ids={cards.map(c => c.id)} connected={!!view?.connected} request={request} busy={busy}/>
             {cards.map(c => <button key={c.id} className="dsh-atb-team-card" aria-pressed={selected === c.id} onClick={() => choose(c)}>
               <strong>{c.title}</strong><small>{label(c)} · {c.project} · {c.lane === 'public' ? t('team.public') : memberName(c.lane)} · {memberName(c.assignee)}</small></button>)}
           </section>
@@ -190,6 +193,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             <h4>{card.title} · {label(card)}</h4>
             <small>{card.project} · {memberName(card.assignee)} · v{card.version}</small>
             <div className="dsh-atb-team-text">{card.description}</div><div className="dsh-atb-team-text">{card.prompt}</div>
+            <TeamAttachments key={card.id} card={card} connected={!!view?.connected} canUpload={!!leader || card.assignee === state?.memberId} request={request} memberName={memberName} refresh={refresh}/>
             {!!card.checklist.length && <ul>{card.checklist.map((c, i) => <li key={i}>{card.result?.checklist[i]?.checked ? '✓ ' : '○ '}{c}</li>)}</ul>}
             {card.progress?.blocked && <p>{t('team.blocked')}</p>}{card.progress?.waitingForHuman && <p>{t('team.waiting')}</p>}
             {card.result && <div className="dsh-atb-team-report">

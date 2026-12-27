@@ -1,4 +1,5 @@
 import type { ExecutionReport } from './protocol.ts'
+import type { TeamAttachment } from './team-assets.ts'
 
 export type TeamMode = 'local' | 'server' | 'client'
 export type TeamStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
@@ -54,6 +55,8 @@ export interface TeamCard {
   reviewFeedback?: TeamComment
   checklist: string[]
   comments: TeamComment[]
+  /** Attachment metadata only; content is fetched through an authorized explicit action. */
+  attachments?: TeamAttachment[]
   progress?: { blocked: boolean; waitingForHuman: boolean }
   createdAt: number
   updatedAt: number

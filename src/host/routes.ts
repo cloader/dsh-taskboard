@@ -433,7 +433,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             teamJson(res, 200, await options.team.request('state'))
           } else {
             const action = pathname.slice(`${ROUTE_PREFIX}/team/`.length)
-            teamJson(res, 200, await options.team.request(action, await teamBody(req)))
+            teamJson(res, 200, await options.team.request(action, await teamBody(req, action)))
           }
         } catch (error) { teamFailure(res, error) }
         return

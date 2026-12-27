@@ -6,6 +6,7 @@ import type { TeamCard, TeamDeliveryShare, TeamMember, TeamResult, TeamState, Te
 import { editJson, readJson } from './persistence.ts'
 import { TeamSyncCursors, TEAM_SYNC_VERSION } from './sync.ts'
 import { normalizeGitEvidence, normalizeDeliveryLinks, normalizeSharedPatch } from './delivery.ts'
+import { uploadAttachment, downloadAttachment, exportTeamCards } from './assets.ts'
 
 type StoredMember = TeamMember & { tokenHash: string; deviceId?: string }
 // Private receipts, never returned by view() or member APIs. The session is
@@ -125,8 +126,9 @@ export class TeamAuthority {
       const {executionId, links, patch, sharedAt} = d
       return {executionId, links, ...(patch ? {patch} : {}), sharedAt}
     }
-    return editJson(this.file, initial, ledger => {
+    return editJson(this.file, initial, async ledger => {
       validateLedger(ledger)
+      if (action === 'export') return exportTeamCards(ledger.cards, ledger.members, body, reject)
       if (action === 'invite') {
         const name = str(body, 'name')
         if (ledger.members.length >= 200) reject(400, 'Member limit reached')
@@ -169,6 +171,8 @@ export class TeamAuthority {
         return card
       }
       const c = findCard(ledger, body.id)
+      if (action === 'attachment-upload') return uploadAttachment(this.file + '.attachments', ledger, c, 'Leader', body, reject)
+      if (action === 'attachment-download') return downloadAttachment(this.file + '.attachments', c, body.attachmentId, reject)
       if (action === 'comment') { this.comment(c, 'Leader', body); return c }
       checkVersion(c, body)
       if (action === 'edit' && ['backlog','todo'].includes(c.status) && neverExecuted(c)) {
@@ -276,12 +280,18 @@ export class TeamAuthority {
         return this.memberView(ledger, bound.id, body)
       }
     }
-    return editJson(this.file, initial, ledger => {
+    return editJson(this.file, initial, async ledger => {
       validateLedger(ledger)
       const member = this.authenticate(ledger, token, body)
       if (action === 'state') return this.memberView(ledger, member, body)
+      if (action === 'export') { const state = view(ledger, this.seen, member); return exportTeamCards(state.cards, state.members, body, reject) }
       const c = findCard(ledger, body.id)
       if (!visible(c, member)) return reject(404, 'Task not found')
+      if (action === 'attachment-upload') {
+        if (c.assignee !== member) return reject(403, 'Only the assigned member or Leader may upload attachments')
+        return uploadAttachment(this.file + '.attachments', ledger, c, member, body, reject)
+      }
+      if (action === 'attachment-download') return downloadAttachment(this.file + '.attachments', c, body.attachmentId, reject)
       if (action === 'comment') { this.comment(c, member, body); return memberCard(c, member) }
       if (action === 'claim') {
         // Retry of a lost response recovers the same grant, never a new attempt.
@@ -351,12 +361,12 @@ export class TeamAuthority {
 }
 
 const limit = 256 * 1024
-export async function teamBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function teamBody(req: IncomingMessage, action?: string): Promise<Record<string, unknown>> {
   if (req.method !== 'POST' || !/^application\/json(?:;|$)/i.test(String(req.headers['content-type']))) return reject(415, 'JSON POST required')
   let length = 0; const chunks: Buffer[] = []
   for await (const chunk of req) {
     const b = Buffer.from(chunk); length += b.length
-    if (length > limit) return reject(413, 'Body too large')
+    if (length > (action === 'attachment-upload' ? 1536 * 1024 : limit)) return reject(413, 'Body too large')
     chunks.push(b)
   }
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -380,11 +390,11 @@ export async function startTeamServer(authority: TeamAuthority, port: number, ho
   await authority.initialize()
   const server = await makeTeamListener(config, (req, res) => {
     void (async () => {
-      const match = /^\/v1\/(state|claim|begin|release|report|progress|comment|delivery-share)$/.exec(req.url ?? '')
+      const match = /^\/v1\/(state|claim|begin|release|report|progress|comment|delivery-share|attachment-upload|attachment-download|export)$/.exec(req.url ?? '')
       if (!match) return reject(404, 'Unknown team operation')
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
       if (!token) return reject(401, 'Member credential required')
-      const value = await authority.member(match[1]!, token, await teamBody(req))
+      const value = await authority.member(match[1]!, token, await teamBody(req, match[1]!))
       teamJson(res, 200, value)
     })().catch(error => teamFailure(res, error))
   })

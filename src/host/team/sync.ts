@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { TeamCard, TeamMember, TeamState } from '../../shared/team.ts'
+import { validAttachmentMetadata } from '../../shared/team-assets.ts'
 
 /** Versioned opt-in over /v1/state. A legacy peer still returns plain TeamState. */
 export const TEAM_SYNC_VERSION = 1 as const
@@ -109,7 +110,7 @@ function validCards(value: unknown, memberId: string): value is TeamCard[] {
       !['todo', 'in_progress', 'in_review', 'done', 'canceled'].includes(c.status) || c.unpublishedCanceled === true ||
       typeof c.title !== 'string' || typeof c.description !== 'string' || typeof c.prompt !== 'string' ||
       typeof c.project !== 'string' || !Array.isArray(c.checklist) || !Array.isArray(c.comments) ||
-      !Array.isArray(c.previousResults)) return false
+      !Array.isArray(c.previousResults) || !validAttachmentMetadata(c.attachments)) return false
     ids.add(c.id)
   }
   return true
