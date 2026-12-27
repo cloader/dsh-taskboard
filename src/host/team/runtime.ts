@@ -9,6 +9,7 @@ import type { WorkspaceFace } from '../tools.ts'
 import { humanWaiting } from '../../shared/human-wait.ts'
 import { atomicJson, readJson } from './persistence.ts'
 import { startTeamServer, TeamAuthority, TeamError } from './server.ts'
+import { applyTeamSync, TEAM_SYNC_VERSION, type TeamSyncSnapshot } from './sync.ts'
 
 type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[] } }
 type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[] }
@@ -55,6 +56,7 @@ export class TeamRuntime {
   private timer?: ReturnType<typeof setInterval>
   private lane: Promise<unknown> = Promise.resolve()
   private cache?: TeamState
+  private cursor?: string
   private error?: string
   private disposed = false
   private polling = false
@@ -125,12 +127,47 @@ export class TeamRuntime {
     if (!this.config.url || !this.config.token) throw new TeamError(400, 'Client is not connected')
     return remote<T>(this.config.url, this.config.token, action, { ...(body as Record<string, unknown>), deviceId: this.config.deviceId })
   }
-  private async refresh(): Promise<TeamState> {
-    const state = await this.call<TeamState>('state', {})
-    if (!state.serverId || !state.memberId || !Array.isArray(state.cards) || !Array.isArray(state.members) || state.serverId !== this.config.serverId || state.memberId !== this.config.memberId)
+  private clearCache(): void { this.cache = undefined; this.cursor = undefined }
+  private checkIdentity(raw: unknown): void {
+    const state = raw as Partial<TeamState> | null
+    if (state?.serverId !== this.config.serverId || state?.memberId !== this.config.memberId) {
+      this.clearCache()
       throw new TeamError(409, 'Server/member identity changed; execution is blocked')
-    this.cache = state; this.error = undefined
-    return state
+    }
+  }
+  private async readSnapshot(): Promise<TeamSyncSnapshot> {
+    const base = this.cache && this.cursor ? { state: this.cache, cursor: this.cursor } : undefined
+    const raw = await this.call<unknown>('state', { sync: TEAM_SYNC_VERSION, ...(base ? { cursor: base.cursor } : {}) })
+    this.checkIdentity(raw)
+    try { return applyTeamSync(raw, base) }
+    catch {
+      // A missing/mismatched delta base or malformed delta cannot modify the
+      // committed cache. Invalidate its cursor and ask once for a full view.
+      this.cursor = undefined
+      if (base) {
+        const full = await this.call<unknown>('state', { sync: TEAM_SYNC_VERSION })
+        this.checkIdentity(full)
+        try { return applyTeamSync(full) } catch { /* fail closed */ }
+      }
+      throw new TeamError(502, 'Invalid team synchronization response')
+    }
+  }
+  private async commitSnapshot(snapshot: TeamSyncSnapshot): Promise<TeamState> {
+    // Nothing advances until the mandatory local reconciliation has run.
+    // An unhandled disk/transport failure retains the previous base. A
+    // per-card conflict durably recorded by reconcile remains pending and
+    // is retried on every tick, even for an empty delta.
+    await this.store.syncFromDisk()
+    await this.reconcile(snapshot.state)
+    this.cache = snapshot.state; this.cursor = snapshot.cursor; this.error = undefined
+    return snapshot.state
+  }
+  private async refresh(): Promise<TeamState> {
+    try { return await this.commitSnapshot(await this.readSnapshot()) }
+    catch (err) {
+      if (err instanceof TeamError && [401, 403].includes(err.status)) this.clearCache()
+      throw err
+    }
   }
   private hasRunningLocalJob(): boolean {
     return this.config.jobs.some(j => this.store.get(j.localId)?.executions.some(e => e.outcome === 'running'))
@@ -139,6 +176,7 @@ export class TeamRuntime {
     const mode = body.mode
     if (mode !== 'local' && mode !== 'server' && mode !== 'client') throw new TeamError(400, 'Invalid team mode')
     const next = structuredClone(this.config)
+    let initialSnapshot: TeamSyncSnapshot | undefined
     const pending = next.jobs.some(isPending)
     await this.store.syncFromDisk()
     const active = this.hasRunningLocalJob()
@@ -151,14 +189,14 @@ export class TeamRuntime {
       if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new TeamError(400, 'Invalid invitation credential')
       // Durably choose the device identity before binding an invitation remotely.
       await this.save(this.config)
-      const state = await remote<TeamState>(url, token, 'state', { deviceId: next.deviceId })
-      if (!state.serverId || !state.memberId || !Array.isArray(state.cards)) throw new TeamError(502, 'Invalid team state')
+      const raw = await remote<unknown>(url, token, 'state', { deviceId: next.deviceId, sync: TEAM_SYNC_VERSION })
+      try { initialSnapshot = applyTeamSync(raw) } catch { throw new TeamError(502, 'Invalid team state') }
+      const state = initialSnapshot.state
       if (next.serverId !== state.serverId || next.memberId !== state.memberId) {
         if (pending || active) throw new TeamError(409, 'Pending jobs require the same server/member identity')
         next.jobs = []; next.mappings = {}
       }
       next.url = url; next.token = token; next.serverId = state.serverId; next.memberId = state.memberId
-      this.cache = state
     }
     if (mode === 'server') {
       const port = Number(body.port ?? next.port)
@@ -167,13 +205,19 @@ export class TeamRuntime {
       if (!this.server || port !== this.config.port) {
         const server = await startTeamServer(this.authority, port)
         try { await this.save(next) } catch (err) { server.close(); throw err }
-        this.server?.close(); this.server = server; server.once('close', () => this.notifyLeaderAvailability()); this.error = undefined; this.cache = undefined; return
+        this.server?.close(); this.server = server; server.once('close', () => this.notifyLeaderAvailability()); this.error = undefined; this.clearCache(); return
       }
     }
     await this.save(next)
     if (mode !== 'server') { this.server?.close(); this.server = undefined }
-    if (mode !== 'client') this.cache = undefined
+    this.clearCache()
     this.error = undefined
+    if (initialSnapshot) {
+      try { await this.commitSnapshot(initialSnapshot) }
+      catch (err) { this.error = err instanceof TeamError ? err.message : 'Team connection unavailable; local work retained' }
+      // localState/tick retries reconciliation immediately if the initial
+      // attempt failed; no cursor or foreign member data was committed.
+    }
   }
   private async start(card: TeamCard, workspaceId: string): Promise<Job> {
     if (!this.config.serverId || !this.config.memberId || card.assignee !== this.config.memberId || !card.attempt || card.status !== 'in_progress') throw new TeamError(409, 'No active team grant')
@@ -307,8 +351,6 @@ export class TeamRuntime {
     if (this.config.mode !== 'client') return
     try {
       const state = await this.refresh()
-      await this.store.syncFromDisk()
-      await this.reconcile(state)
       // Auto dispatch is deliberately single-slot per member. Manual runs
       // are still explicit. Don't start a wave of agents on reconnect.
       if (this.hasRunningLocalJob() || state.cards.some(c => c.assignee === state.memberId && c.status === 'in_progress' && (c.dispatch === 'starting' || c.dispatch === 'running'))) return
@@ -321,7 +363,7 @@ export class TeamRuntime {
         break // at most one auto dispatch attempt per tick
       }
     } catch (err) {
-      if (err instanceof TeamError && [401, 403].includes(err.status)) this.cache = undefined
+      if (err instanceof TeamError && [401, 403].includes(err.status)) this.clearCache()
       this.error = err instanceof TeamError ? err.message : 'Team connection unavailable; local work retained'
     }
   }
@@ -347,7 +389,7 @@ export class TeamRuntime {
         if (this.hasRunningLocalJob()) throw new TeamError(409, 'Stop local running tasks before detaching')
         const next = structuredClone(this.config)
         for (const job of next.jobs.filter(isPending)) { job.phase = 'stale'; job.error = 'Locally detached by owner; unsent result retained' }
-        next.mode = 'local'; await this.save(next); this.cache = undefined; this.error = undefined
+        next.mode = 'local'; await this.save(next); this.clearCache(); this.error = undefined
         return this.localState()
       }
       if (this.config.mode === 'server') {

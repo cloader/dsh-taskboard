@@ -20,6 +20,8 @@ export interface TeamCard {
   lane: 'public' | string
   assignee?: string
   status: TeamStatus
+  /** A canceled unpublished draft remains Leader-only. */
+  unpublishedCanceled?: true
   version: number
   attempt?: string
   dispatch?: 'claimed' | 'starting' | 'running' | 'settled'

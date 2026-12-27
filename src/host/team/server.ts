@@ -3,6 +3,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { normalizeExecutionReport, normalizeTitle, normalizePrompt, checklistFromTexts, normalizeBody } from '../../shared/protocol.ts'
 import type { TeamCard, TeamMember, TeamResult, TeamState } from '../../shared/team.ts'
 import { editJson, readJson } from './persistence.ts'
+import { TeamSyncCursors, TEAM_SYNC_VERSION } from './sync.ts'
 
 type StoredMember = TeamMember & { tokenHash: string; deviceId?: string }
 // Private receipts, never returned by view() or member APIs. The session is
@@ -31,7 +32,7 @@ function validateLedger(ledger: Ledger): void {
   if (ledger.schema !== 1 || typeof ledger.serverId !== 'string' || !Array.isArray(ledger.members) || !Array.isArray(ledger.cards)) reject(500, 'Invalid team ledger')
   if (ledger.agentDispatches !== undefined && (!ledger.agentDispatches || typeof ledger.agentDispatches !== 'object' || Array.isArray(ledger.agentDispatches))) reject(500, 'Invalid agent dispatch receipts')
 }
-function visible(card: TeamCard, member: string): boolean { return card.status !== 'backlog' && (card.lane === 'public' || card.lane === member) }
+function visible(card: TeamCard, member: string): boolean { return card.status !== 'backlog' && !card.unpublishedCanceled && (card.lane === 'public' || card.lane === member) }
 function neverExecuted(c: TeamCard): boolean { return !c.attempt && !c.result && !c.previousResults.length && !c.reviewFeedback }
 function view(ledger: Ledger, seen: ReadonlyMap<string, number>, member?: string): TeamState {
   return { serverId: ledger.serverId, ...(member ? { memberId: member } : {}),
@@ -85,6 +86,7 @@ function normalizeResult(body: Record<string, unknown>, c: TeamCard): TeamResult
  * Network API accepts member tokens exclusively; token hashes never leave this class. */
 export class TeamAuthority {
   private readonly seen = new Map<string, number>()
+  private readonly syncCursors = new TeamSyncCursors()
   constructor(private file: string) {}
   async initialize(): Promise<void> { await editJson(this.file, initial, l => { validateLedger(l) }) }
   async state(): Promise<TeamState> {
@@ -169,6 +171,9 @@ export class TeamAuthority {
       } else if (action === 'assign' && (c.status === 'todo' || c.status === 'backlog') && c.lane === 'public' && neverExecuted(c)) {
         c.assignee = body.assignee ? findMember(ledger, body.assignee).id : undefined
       } else if (action === 'cancel' && c.status !== 'done' && c.status !== 'canceled') {
+        // Canceling a draft must not accidentally publish its private content.
+        // Old canceled cards are not reclassified (their provenance is unknown).
+        if (c.status === 'backlog') c.unpublishedCanceled = true
         c.status = 'canceled'; c.attempt = undefined; c.dispatch = undefined; c.progress = undefined
       } else return reject(409, 'Invalid Leader transition')
       bump(c)
@@ -231,6 +236,13 @@ export class TeamAuthority {
     c.comments.push({ id, author, text: normalizeBody(str(body, 'text', 4000)), at: Date.now() })
     bump(c)
   }
+  private memberView(ledger: Ledger, member: string, body: Record<string, unknown>): unknown {
+    const state = view(ledger, this.seen, member)
+    if (body.sync !== TEAM_SYNC_VERSION) return state
+    const m = findMember(ledger, member)
+    const scope = digest(JSON.stringify([ledger.serverId, m.id, m.tokenHash, m.deviceId]))
+    return this.syncCursors.reply(state, scope, body.cursor)
+  }
   async member(action: string, token: string, body: Record<string, unknown>): Promise<unknown> {
     if (action === 'state') {
       const ledger = await readJson(this.file, initial)
@@ -238,13 +250,13 @@ export class TeamAuthority {
       const bound = ledger.members.find(m => !m.revoked && m.tokenHash === digest(token))
       if (bound?.deviceId && bound.deviceId === body.deviceId) {
         this.seen.set(bound.id, Date.now())
-        return view(ledger, this.seen, bound.id)
+        return this.memberView(ledger, bound.id, body)
       }
     }
     return editJson(this.file, initial, ledger => {
       validateLedger(ledger)
       const member = this.authenticate(ledger, token, body)
-      if (action === 'state') return view(ledger, this.seen, member)
+      if (action === 'state') return this.memberView(ledger, member, body)
       const c = findCard(ledger, body.id)
       if (!visible(c, member)) return reject(404, 'Task not found')
       if (action === 'comment') { this.comment(c, member, body); return c }
