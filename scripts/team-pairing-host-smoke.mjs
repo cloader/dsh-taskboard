@@ -183,6 +183,8 @@ try {
   assert.equal(wrongOrigin.status,403)
   assert.equal((await A.team('pair-probe',{url:base})).value,pin)
   // Wrong pin is tested by TLS unit tests; actual hosts use explicit checked pin.
+  assert.equal((await A.team('pair-apply',{url:base,pin:'0'.repeat(64),name:'Alice',device:'A fixture',confirm:true},true)).ok,false)
+  assert.equal((await A.get('/team')).mode,'local')
   const pairA=(await A.team('pair-apply',{url:base,pin,name:'Alice',device:'A fixture',confirm:true})).value
   const pairB=(await B.team('pair-apply',{url:base,pin,name:'Bob',device:'B fixture',confirm:true})).value
   assert.equal(pairA.pairing.status,'pending');assert.equal(pairB.pairing.status,'pending')
@@ -190,7 +192,28 @@ try {
   await stop(A);await boot(A)
   assert.equal((await A.get('/team')).pairing.id,pairA.pairing.id)
   assert.equal((await L.team('pair-approve',{id:pairA.pairing.id,pairingCode:'WRONG',confirm:true},true)).ok,false)
-  const approveA=(await L.team('pair-approve',{id:pairA.pairing.id,pairingCode:pairA.pairing.pairingCode,confirm:true})).value
+  let approveA
+  if(process.env.TEAM_GUI_CHROMIUM){
+    const {default:puppeteer}=await import('puppeteer-core')
+    const browser=await puppeteer.launch({executablePath:process.env.TEAM_GUI_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
+    try{
+      const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>void d.accept())
+      await page.setViewport({width:1440,height:900})
+      for(const cookie of L.cookie.split('; ')){const eq=cookie.indexOf('=');await browser.setCookie({name:cookie.slice(0,eq),value:cookie.slice(eq+1),domain:'127.0.0.1',path:'/'})}
+      await page.goto(L.origin,{waitUntil:'domcontentloaded'})
+      try{await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||'')),{timeout:5000});await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>/^Continue$|^继续$/.test(b.textContent?.trim()||''))?.click())}catch{}
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>/Task board|任务看板/.test(b.textContent||'')||/Task board|任务看板/.test(b.getAttribute('title')||'')),{timeout:30000})
+      await page.evaluate(()=>Array.from(document.querySelectorAll('button')).find(b=>/Task board|任务看板/.test(b.textContent||'')||/Task board|任务看板/.test(b.getAttribute('title')||''))?.click())
+      await page.waitForSelector('.dsh-atb-board',{timeout:30000})
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-toolbar button')).find(b=>/Team collaboration|团队协作/.test(b.textContent||''))?.click())
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dsh-atb-team-row')).some(r=>r.textContent?.includes('Alice')&&r.textContent?.includes('A fixture')&&/Approve join|批准加入/.test(r.textContent)),{timeout:30000})
+      await page.screenshot({path:join(root,'pairing-pending-gui.png')})
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team-row')).find(r=>r.textContent?.includes('Alice')&&r.textContent?.includes('A fixture'))?.querySelector('button')?.click())
+      approveA=await waitFor(async()=> (await L.get('/team')).admissions.find(a=>a.id===pairA.pairing.id&&a.status==='approved'),'GUI approval saved')
+      assert.deepEqual(errors,[])
+      pass('real DSH Chromium: Leader renders pending pairing and approves via actual button')
+    }finally{await browser.close()}
+  }else approveA=(await L.team('pair-approve',{id:pairA.pairing.id,pairingCode:pairA.pairing.pairingCode,confirm:true})).value
   await waitFor(async()=> (await A.get('/team')).connected,'approved A connects using pin without CA')
   const privateCard=await create(L,'TEAM_PRIVATE_PAIR',approveA.memberId)
   await waitFor(async()=> (await snapshot(A)).cards.some(c=>c.id===privateCard.id),'A receives private card')
