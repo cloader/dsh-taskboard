@@ -41,7 +41,11 @@ export interface TeamState {
   cards: TeamCard[]
 }
 export interface TeamMapping { workspaceId: string; auto: boolean }
+export interface TeamTlsFiles { certPath: string; keyPath: string }
+export interface TeamListenerConfig { host: string; tls?: TeamTlsFiles }
 export interface TeamLocalState {
+  /** Local management view only; never sent to members by the network authority. */
+  listener?: TeamListenerConfig
   mode: TeamMode
   serverUrl?: string
   port?: number

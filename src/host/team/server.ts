@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { makeTeamListener, validateTeamListener, type TeamListenerServer } from './listener.ts'
 import { normalizeExecutionReport, normalizeTitle, normalizePrompt, checklistFromTexts, normalizeBody } from '../../shared/protocol.ts'
-import type { TeamCard, TeamMember, TeamResult, TeamState } from '../../shared/team.ts'
+import type { TeamCard, TeamMember, TeamResult, TeamState, TeamTlsFiles } from '../../shared/team.ts'
 import { editJson, readJson } from './persistence.ts'
 import { TeamSyncCursors, TEAM_SYNC_VERSION } from './sync.ts'
 
@@ -334,11 +335,11 @@ export function teamFailure(res: ServerResponse, error: unknown): void {
   if (!res.headersSent) teamJson(res, status, message)
   else res.end()
 }
-export async function startTeamServer(authority: TeamAuthority, port: number, host = '127.0.0.1'): Promise<Server> {
-  // Explicit loopback listener. Cross-device use via TLS reverse proxy/tunnel.
-  if (host !== '127.0.0.1' && host !== '::1') reject(400, 'Team HTTP must listen on loopback; use HTTPS reverse proxy')
+export async function startTeamServer(authority: TeamAuthority, port: number, host = '127.0.0.1', tls?: TeamTlsFiles): Promise<TeamListenerServer> {
+  let config: ReturnType<typeof validateTeamListener>
+  try { config = validateTeamListener(host, tls) } catch (err) { return reject(400, (err as Error).message) }
   await authority.initialize()
-  const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHeaderSize: 8192 }, (req, res) => {
+  const server = await makeTeamListener(config, (req, res) => {
     void (async () => {
       const match = /^\/v1\/(state|claim|begin|release|report|progress|comment)$/.exec(req.url ?? '')
       if (!match) return reject(404, 'Unknown team operation')
@@ -349,6 +350,6 @@ export async function startTeamServer(authority: TeamAuthority, port: number, ho
     })().catch(error => teamFailure(res, error))
   })
   server.maxConnections = 100
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve() }) })
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, config.host, () => { server.off('error', reject); resolve() }) })
   return server
 }

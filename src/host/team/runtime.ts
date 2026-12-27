@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { Server } from 'node:http'
+import { closeTeamListener, defaultTeamListener, parseTeamListener, preflightTeamListener, type TeamListenerServer } from './listener.ts'
 import { join } from 'node:path'
-import type { TeamCard, TeamLocalState, TeamMapping, TeamMode, TeamResult, TeamState } from '../../shared/team.ts'
+import type { TeamCard, TeamLocalState, TeamMapping, TeamMode, TeamResult, TeamState, TeamListenerConfig } from '../../shared/team.ts'
 import { checklistFromTexts, defaultIsolationOf, newCommentId, type TaskRecord } from '../../shared/protocol.ts'
 import type { TaskStore } from '../store.ts'
 import type { ExecutionService } from '../execution.ts'
@@ -12,7 +12,7 @@ import { startTeamServer, TeamAuthority, TeamError } from './server.ts'
 import { applyTeamSync, TEAM_SYNC_VERSION, type TeamSyncSnapshot } from './sync.ts'
 
 type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[] } }
-type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[] }
+type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[] }
 const initial = (): Config => ({ schema: 1, deviceId: randomUUID(), mode: 'local', port: 18680, mappings: {}, jobs: [] })
 const hash = (x: string) => createHash('sha256').update(x).digest('hex')
 const isPending = (j: Job) => j.phase === 'prepared' || j.phase === 'dispatched'
@@ -52,7 +52,7 @@ export class TeamRuntime {
   private config: Config = initial()
   private authority: TeamAuthority
   private file: string
-  private server?: Server
+  private server?: TeamListenerServer
   private timer?: ReturnType<typeof setInterval>
   private lane: Promise<unknown> = Promise.resolve()
   private cache?: TeamState
@@ -70,7 +70,8 @@ export class TeamRuntime {
       if (this.config.schema !== 1 || !['local','server','client'].includes(this.config.mode) || !Array.isArray(this.config.jobs)) throw new TeamError(500, 'Invalid team configuration')
       if (this.config.mode === 'server' && !this.disposed) {
         try {
-          this.server = await startTeamServer(this.authority, this.config.port)
+          const listen = this.config.listener ?? defaultTeamListener()
+          this.server = await startTeamServer(this.authority, this.config.port, listen.host, listen.tls)
           this.server.once('close', () => this.notifyLeaderAvailability())
         }
         catch { this.error = 'Team listener could not start; check port and re-save configuration' }
@@ -202,14 +203,42 @@ export class TeamRuntime {
       const port = Number(body.port ?? next.port)
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new TeamError(400, 'Port must be 1024..65535')
       next.port = port
-      if (!this.server || port !== this.config.port) {
-        const server = await startTeamServer(this.authority, port)
-        try { await this.save(next) } catch (err) { server.close(); throw err }
-        this.server?.close(); this.server = server; server.once('close', () => this.notifyLeaderAvailability()); this.error = undefined; this.clearCache(); return
+      const previous = this.config.listener ?? defaultTeamListener()
+      try { next.listener = parseTeamListener(body, previous); await preflightTeamListener(next.listener) }
+      catch (err) { throw new TeamError(400, err instanceof Error ? err.message : 'Invalid team listener settings') }
+      const changed = port !== this.config.port || JSON.stringify(next.listener) !== JSON.stringify(previous)
+      if (!this.server?.listening || changed) {
+        // Same-port address/TLS changes may overlap the previous socket. Preflight
+        // before stopping it, and restore the old listener on any startup/save
+        // failure. On a different port, keep the old socket until save succeeds.
+        const oldServer = this.server
+        const oldPort = this.config.port
+        const mustClose = oldServer?.listening === true && port === oldPort
+        let newServer: TeamListenerServer | undefined
+        if (mustClose && oldServer) {
+          this.server = undefined; this.notifyLeaderAvailability()
+          await closeTeamListener(oldServer)
+        }
+        try {
+          newServer = await startTeamServer(this.authority, port, next.listener.host, next.listener.tls)
+          await this.save(next)
+        } catch (err) {
+          if (newServer) await closeTeamListener(newServer)
+          if (mustClose) {
+            try {
+              this.server = await startTeamServer(this.authority, oldPort, previous.host, previous.tls)
+              this.server.once('close', () => this.notifyLeaderAvailability())
+            } catch { this.error = 'Could not restore previous team listener; re-save configuration' }
+          }
+          throw err instanceof TeamError ? err : new TeamError(409, 'Could not start or save the team listener; check address, port and TLS files')
+        }
+        this.server = newServer; newServer.once('close', () => this.notifyLeaderAvailability())
+        if (!mustClose && oldServer) await closeTeamListener(oldServer)
+        this.error = undefined; this.clearCache(); return
       }
     }
     await this.save(next)
-    if (mode !== 'server') { this.server?.close(); this.server = undefined }
+    if (mode !== 'server') { const old = this.server; this.server = undefined; if (old) await closeTeamListener(old) }
     this.clearCache()
     this.error = undefined
     if (initialSnapshot) {
@@ -370,7 +399,7 @@ export class TeamRuntime {
   private async localState(): Promise<TeamLocalState> {
     if (this.config.mode === 'server' && this.server?.listening) this.cache = await this.authority.state()
     if (this.config.mode === 'client') await this.tick()
-    return { mode: this.config.mode, port: this.config.port, serverUrl: this.config.url,
+    return { mode: this.config.mode, port: this.config.port, listener: this.config.listener ?? defaultTeamListener(), serverUrl: this.config.url,
       connected: this.config.mode === 'server' ? this.server?.listening === true : this.config.mode === 'client' && this.cache !== undefined && this.error === undefined,
       error: this.error, state: this.cache, mappings: this.config.mappings,
       workspaces: this.workspaces.list().map(({ id, title }) => ({ id, title })),

@@ -20,6 +20,10 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState('')
   const [token, setToken] = useState('')
   const [port, setPort] = useState('18680')
+  const [bindHost, setBindHost] = useState('127.0.0.1')
+  const [tlsEnabled, setTlsEnabled] = useState(false)
+  const [tlsCertPath, setTlsCertPath] = useState('')
+  const [tlsKeyPath, setTlsKeyPath] = useState('')
   const [name, setName] = useState('')
   const [invite, setInvite] = useState('')
   const [title, setTitle] = useState('')
@@ -54,6 +58,8 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
     if (!initialized.current) {
       initialized.current = true
       setMode(state.mode); setUrl(state.serverUrl ?? ''); setPort(String(state.port ?? 18680))
+      setBindHost(state.listener?.host ?? '127.0.0.1'); setTlsEnabled(!!state.listener?.tls)
+      setTlsCertPath(state.listener?.tls?.certPath ?? ''); setTlsKeyPath(state.listener?.tls?.keyPath ?? '')
     }
   }
   useEffect(() => {
@@ -114,10 +120,22 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
         <section className="dsh-atb-team-config">
           <label className="dsh-atb-field"><span>{t('team.mode')}</span><select value={mode} onChange={e => setMode(e.target.value as TeamMode)}>
             {(['local', 'server', 'client'] as const).map(m => <option key={m} value={m}>{t(`team.${m}`)}</option>)}</select></label>
-          {mode === 'server' && <label className="dsh-atb-field"><span>{t('team.listen')}</span><input type="number" value={port} onChange={e => setPort(e.target.value)} min={1024} max={65535}/><small>{t('team.tls')}</small></label>}
+          {mode === 'server' && <>
+            <label className="dsh-atb-field"><span>{t('team.listenHost')}</span><input value={bindHost} placeholder="127.0.0.1" onChange={e => setBindHost(e.target.value)}/></label>
+            <label className="dsh-atb-field"><span>{t('team.listen')}</span><input type="number" value={port} onChange={e => setPort(e.target.value)} min={1024} max={65535}/></label>
+            <label><input type="checkbox" checked={tlsEnabled} onChange={e => setTlsEnabled(e.target.checked)}/> {t('team.directTls')}</label>
+            {tlsEnabled && <>
+              <label className="dsh-atb-field"><span>{t('team.certPath')}</span><input value={tlsCertPath} autoComplete="off" onChange={e => setTlsCertPath(e.target.value)}/></label>
+              <label className="dsh-atb-field"><span>{t('team.keyPath')}</span><input value={tlsKeyPath} autoComplete="off" onChange={e => setTlsKeyPath(e.target.value)}/></label>
+            </>}
+            <small>{t('team.tls')}</small>
+          </>}
           {mode === 'client' && <><label className="dsh-atb-field"><span>{t('team.url')}</span><input value={url} placeholder="https://team.example.net" onChange={e => setUrl(e.target.value)}/></label>
             <label className="dsh-atb-field"><span>{t('team.credential')}</span><input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)}/></label></>}
-          <button className={button} disabled={busy || !view} onClick={() => void act('config', { mode, ...(mode === 'server' ? { port: Number(port) } : mode === 'client' ? { ...(url !== view?.serverUrl ? { url } : {}), ...(token ? { token } : {}) } : {}) }, () => { setInvite(''); setToken(''); setSelected(''); setEdit(undefined); setFilter('all') })}>{t('team.save')}</button>
+          <button className={button} disabled={busy || !view} onClick={() => {
+            if (mode === 'server' && bindHost !== '127.0.0.1' && bindHost !== '::1' && !window.confirm(t('team.exposeConfirm'))) return
+            void act('config', { mode, ...(mode === 'server' ? { port: Number(port), bindHost, tlsEnabled, ...(tlsEnabled ? { tlsCertPath, tlsKeyPath } : {}) } : mode === 'client' ? { ...(url !== view?.serverUrl ? { url } : {}), ...(token ? { token } : {}) } : {}) }, () => { setInvite(''); setToken(''); setSelected(''); setEdit(undefined); setFilter('all') })
+          }}>{t('team.save')}</button>
           {view && <small>{t(`team.${view.mode}`)} · {view.mode === 'local' ? t('team.off') : view.connected ? t('team.online') : t('team.offline')}</small>}
           {view?.mode === 'client' && <button className={button} disabled={busy} onClick={() => { if (window.confirm(t('team.detachConfirm'))) void act('detach', { confirm: true }, () => { setMode('local'); setSelected(''); setEdit(undefined); setFilter('all') }) }}>{t('team.detach')}</button>}
         </section>
