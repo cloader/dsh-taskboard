@@ -39,8 +39,10 @@ async function remote<T>(url: string, token: string, action: string, body: unkno
       chunks.push(value)
     }
   } finally { await reader.cancel().catch(() => {}) }
-  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  if (!response.ok || data?.ok !== true) throw new TeamError(response.status || 502, typeof data?.error?.message === 'string' ? data.error.message.slice(0, 200) : 'Team request failed')
+  let data: any
+  try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+  catch { throw new TeamError(response.ok ? 502 : response.status, 'Invalid team response') }
+  if (!response.ok || data?.ok !== true) throw new TeamError(response.ok ? 502 : response.status, typeof data?.error?.message === 'string' ? data.error.message.slice(0, 200) : 'Team request failed')
   return data.value as T
 }
 /** Team IDs never share a namespace with ordinary IDs or local projects. */
@@ -104,7 +106,8 @@ export class TeamRuntime {
     const mode = body.mode
     if (mode !== 'local' && mode !== 'server' && mode !== 'client') throw new TeamError(400, 'Invalid team mode')
     const next = structuredClone(this.config)
-    if (next.jobs.some(isPending) && (mode !== 'client' || body.url || body.token)) throw new TeamError(409, 'Pending team executions must synchronize before changing identity or mode')
+    const pending = next.jobs.some(isPending)
+    if (pending && (mode !== 'client' || (body.url !== undefined && checkUrl(body.url) !== next.url))) throw new TeamError(409, 'Pending team executions must synchronize before changing identity or mode')
     next.mode = mode
     if (mode === 'client') {
       const url = checkUrl(body.url ?? next.url)
@@ -114,7 +117,10 @@ export class TeamRuntime {
       await this.save(this.config)
       const state = await remote<TeamState>(url, token, 'state', { deviceId: next.deviceId })
       if (!state.serverId || !state.memberId || !Array.isArray(state.cards)) throw new TeamError(502, 'Invalid team state')
-      if (next.serverId !== state.serverId || next.memberId !== state.memberId) { next.jobs = []; next.mappings = {} }
+      if (next.serverId !== state.serverId || next.memberId !== state.memberId) {
+        if (pending) throw new TeamError(409, 'Pending jobs require the same server/member identity')
+        next.jobs = []; next.mappings = {}
+      }
       next.url = url; next.token = token; next.serverId = state.serverId; next.memberId = state.memberId
       this.cache = state
     }
@@ -163,9 +169,9 @@ export class TeamRuntime {
         old.title = card.title; old.description = card.description; old.prompt = card.prompt
         old.checklist = checklistFromTexts(card.checklist)
         old.permission = 'workspace-write'
-        const review = card.comments.filter(c => c.author === 'Leader').at(-1)
+        const review = card.reviewFeedback ?? (card.previousResults.length ? card.comments.filter(c => c.author === 'Leader').at(-1) : undefined)
         if (review) {
-          old.comments.push({ id: newCommentId(), body: review.text, version: 1, createdAt: now })
+          if (!old.comments.some(c => c.body === review.text)) old.comments.push({ id: newCommentId(), body: review.text, version: 1, createdAt: now })
           old.description += '\n\nLeader review feedback:\n' + review.text
         }
         old.updatedAt = now; old.updatedBy = { kind: 'user' }; old.version++
@@ -188,6 +194,9 @@ export class TeamRuntime {
       const fresh = await this.refresh()
       const grant = fresh.cards.find(c => c.id === card.id)
       if (grant?.attempt !== attempt || grant.status !== 'in_progress' || grant.assignee !== fresh.memberId) throw new TeamError(409, 'Team grant no longer active')
+      // Fence release before local dispatch; a lost begin ACK is retryable
+      // for this same attempt. Nothing starts if the server is unreachable.
+      await this.call('begin', { id: card.id, attempt })
       const result = await this.execution.run(id, 'manual', { teamAttempt: attempt, ...(prior ? { reuseWorktree: true } : {}) })
       if (!result.ok && !this.store.get(id)?.teamLink?.executionId) {
         await this.patchJob(attempt, { error: result.error.slice(0, 200) })
@@ -219,32 +228,42 @@ export class TeamRuntime {
       })
     }
     for (const job of [...this.config.jobs].filter(isPending)) {
-      const card = state.cards.find(c => c.id === job.cardId)
-      if (!card || card.attempt !== job.attempt || card.assignee !== state.memberId) {
-        await this.patchJob(job.attempt, { phase: 'stale', error: 'Grant ended or was reassigned; local work retained' }); continue
-      }
-      const task = this.store.get(job.localId)
-      const execution = task?.teamLink?.attempt === job.attempt && task.teamLink.executionId
-        ? task.executions.find(e => e.id === task.teamLink!.executionId) : undefined
-      if (!execution && !job.payload) continue // prepared grant: explicit click to continue
-      if (!job.payload && execution?.outcome === 'running') {
-        if (job.phase === 'prepared') await this.patchJob(job.attempt, { phase: 'dispatched' })
-        const progress = { blocked: task?.blocked === true, waitingForHuman: task ? humanWaiting(task).needs : false }
-        if (execution.sessionId && (card.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(card.progress))) await this.call('progress', { id: job.cardId, attempt: job.attempt, ...progress })
-        continue
-      }
-      if (!job.payload && execution && execution.outcome !== 'running') {
-        // Only the explicitly shared structured report and check flags; never local
-        // session IDs, raw conversation/comments, absolute worktree paths or credentials.
-        const payload: Job['payload'] = { executionId: execution.id, outcome: execution.outcome === 'succeeded' && task?.status === 'todo' ? 'failed' : execution.outcome,
-          ...(execution.report ? { report: execution.report } : {}),
-          checklist: card.checklist.map((text, i) => task?.checklist?.[i]?.text === text && task.checklist[i]?.checked === true) }
-        await this.patchJob(job.attempt, { phase: 'dispatched', payload })
-        job.payload = payload
-      }
-      if (job.payload) {
-        await this.call('report', { id: job.cardId, attempt: job.attempt, ...job.payload })
-        await this.patchJob(job.attempt, { phase: 'synced', error: undefined })
+      try {
+        const card = state.cards.find(c => c.id === job.cardId)
+        if (!card || card.attempt !== job.attempt || card.assignee !== state.memberId) {
+          await this.patchJob(job.attempt, { phase: 'stale', error: 'Grant ended or was reassigned; local work retained' }); continue
+        }
+        const task = this.store.get(job.localId)
+        const execution = task?.teamLink?.attempt === job.attempt && task.teamLink.executionId
+          ? task.executions.find(e => e.id === task.teamLink!.executionId) : undefined
+        if (!execution && !job.payload) continue // prepared grant: explicit click to continue
+        // Upgrade safety: a preview client may have dispatched before the begin fence existed.
+        if (card.status === 'in_progress' && card.dispatch === 'claimed') await this.call('begin', { id: job.cardId, attempt: job.attempt })
+        if (!job.payload && execution?.outcome === 'running') {
+          if (job.phase === 'prepared') await this.patchJob(job.attempt, { phase: 'dispatched' })
+          const progress = { blocked: task?.blocked === true, waitingForHuman: task ? humanWaiting(task).needs : false }
+          if (execution.sessionId && (card.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(card.progress))) await this.call('progress', { id: job.cardId, attempt: job.attempt, ...progress })
+          continue
+        }
+        if (!job.payload && execution && execution.outcome !== 'running') {
+          // Only the explicitly shared structured report and check flags; never local
+          // session IDs, raw conversation/comments, absolute worktree paths or credentials.
+          const payload: Job['payload'] = { executionId: execution.id, outcome: execution.outcome === 'succeeded' && task?.status === 'todo' ? 'failed' : execution.outcome,
+            ...(execution.report ? { report: execution.report } : {}),
+            checklist: card.checklist.map((text, i) => task?.checklist?.[i]?.text === text && task.checklist[i]?.checked === true) }
+          await this.patchJob(job.attempt, { phase: 'dispatched', payload })
+          job.payload = payload
+        }
+        if (job.payload) {
+          await this.call('report', { id: job.cardId, attempt: job.attempt, ...job.payload })
+          await this.patchJob(job.attempt, { phase: 'synced', error: undefined })
+        }
+      } catch (err) {
+        // A race or rejected payload for one card must never starve other
+        // independent outbox entries. Authentication/transport failures
+        // still stop the tick and preserve the entire outbox for reconnect.
+        if (!(err instanceof TeamError) || ![400, 404, 409, 413, 422].includes(err.status)) throw err
+        await this.patchJob(job.attempt, { error: err.message.slice(0, 200) })
       }
     }
   }
@@ -297,6 +316,25 @@ export class TeamRuntime {
         if (typeof body.project !== 'string' || !body.project.trim() || body.project.length > 200 || typeof body.workspaceId !== 'string' || !this.workspaces.get(body.workspaceId)) throw new TeamError(400, 'Invalid project mapping')
         await this.save({ ...this.config, mappings: { ...this.config.mappings, [body.project]: { workspaceId: body.workspaceId, auto: body.auto === true } } })
         return this.localState()
+      }
+      if (action === 'unmap') {
+        if (typeof body.project !== 'string' || !Object.hasOwn(this.config.mappings, body.project)) throw new TeamError(400, 'Unknown project mapping')
+        const next = structuredClone(this.config); delete next.mappings[body.project]
+        await this.save(next); return this.localState()
+      }
+      if (action === 'release') {
+        const state = await this.refresh()
+        const card = state.cards.find(c => c.id === body.id)
+        if (!card || card.assignee !== state.memberId || card.lane !== 'public' || !card.attempt || card.dispatch !== 'claimed')
+          throw new TeamError(409, 'Only a claimed, not-started public task can be released')
+        await this.store.syncFromDisk()
+        const local = this.store.get(localId(state.serverId, card.id))
+        const job = this.config.jobs.find(j => j.attempt === card.attempt)
+        if ((job && job.phase !== 'prepared') || (local?.teamLink?.attempt === card.attempt && local.teamLink.executionId) || local?.executions.length)
+          throw new TeamError(409, 'Local execution evidence exists; cannot release')
+        const released = await this.call<TeamCard>('release', { id: card.id, attempt: card.attempt, ifVersion: body.ifVersion })
+        if (job) await this.patchJob(job.attempt, { phase: 'stale', error: 'Released before local execution' })
+        return released
       }
       if (action === 'run') return this.claimAndRun(body.id, body.ifVersion, body.workspaceId)
       if (action === 'comment') return this.call('comment', body)

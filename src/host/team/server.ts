@@ -27,10 +27,11 @@ const findMember = (ledger: Ledger, id: unknown): StoredMember =>
 function validateLedger(ledger: Ledger): void {
   if (ledger.schema !== 1 || typeof ledger.serverId !== 'string' || !Array.isArray(ledger.members) || !Array.isArray(ledger.cards)) reject(500, 'Invalid team ledger')
 }
-function visible(card: TeamCard, member: string): boolean { return card.lane === 'public' || card.lane === member }
-function view(ledger: Ledger, member?: string): TeamState {
+function visible(card: TeamCard, member: string): boolean { return card.status !== 'backlog' && (card.lane === 'public' || card.lane === member) }
+function neverExecuted(c: TeamCard): boolean { return !c.attempt && !c.result && !c.previousResults.length && !c.reviewFeedback }
+function view(ledger: Ledger, seen: ReadonlyMap<string, number>, member?: string): TeamState {
   return { serverId: ledger.serverId, ...(member ? { memberId: member } : {}),
-    members: ledger.members.filter(m => !member || m.id === member || !m.revoked).map(({ id, name, revoked }) => ({ id, name, revoked })),
+    members: ledger.members.filter(m => !member || m.id === member || !m.revoked).map(({ id, name, revoked }) => ({ id, name, revoked, ...(seen.has(id) && !revoked ? { lastSeenAt: seen.get(id) } : {}) })),
     cards: ledger.cards.filter(c => !member || visible(c, member)) }
 }
 function bump(c: TeamCard): void { c.version++; c.updatedAt = Date.now() }
@@ -55,12 +56,13 @@ function normalizeResult(body: Record<string, unknown>, c: TeamCard): TeamResult
 /** Admin commands are only exposed through the existing authenticated local DSH route.
  * Network API accepts member tokens exclusively; token hashes never leave this class. */
 export class TeamAuthority {
+  private readonly seen = new Map<string, number>()
   constructor(private file: string) {}
   async initialize(): Promise<void> { await editJson(this.file, initial, l => { validateLedger(l) }) }
   async state(): Promise<TeamState> {
     const ledger = await readJson(this.file, initial)
     validateLedger(ledger)
-    return view(ledger)
+    return view(ledger, this.seen)
   }
   private authenticate(ledger: Ledger, token: string, body: Record<string, unknown>): string {
     const m = ledger.members.find(m => !m.revoked && m.tokenHash === digest(token)) ?? reject(401, 'Invalid or revoked member credential')
@@ -68,6 +70,7 @@ export class TeamAuthority {
     if (!/^[a-f0-9-]{36}$/.test(deviceId)) reject(400, 'Invalid device identity')
     if (m.deviceId && m.deviceId !== deviceId) reject(403, 'Invitation already bound to another client')
     m.deviceId = deviceId
+    this.seen.set(m.id, Date.now())
     return m.id
   }
   async admin(action: string, body: Record<string, unknown>): Promise<unknown> {
@@ -81,9 +84,18 @@ export class TeamAuthority {
         ledger.members.push(m)
         return { id: m.id, name, token }
       }
+      if (action === 'rotate') {
+        const m = findMember(ledger, body.memberId)
+        const token = randomBytes(32).toString('base64url')
+        m.tokenHash = digest(token)
+        this.seen.delete(m.id)
+        // Preserve member and device identity (including in-flight grants).
+        return { id: m.id, name: m.name, token }
+      }
       if (action === 'revoke') {
         const m = findMember(ledger, body.memberId)
         m.revoked = true
+        this.seen.delete(m.id)
         // Revoke access immediately; don't reassign possibly running work implicitly.
         return { revoked: true }
       }
@@ -108,13 +120,25 @@ export class TeamAuthority {
       const c = findCard(ledger, body.id)
       if (action === 'comment') { this.comment(c, 'Leader', body); return c }
       checkVersion(c, body)
-      if (action === 'publish' && c.status === 'backlog') c.status = 'todo'
+      if (action === 'edit' && ['backlog','todo'].includes(c.status) && neverExecuted(c)) {
+        // Preserve visibility/assignment and ID; edit only before the first grant.
+        c.title = normalizeTitle(str(body, 'title'))
+        c.description = optional(body, 'description', 16000)
+        c.prompt = normalizePrompt(optional(body, 'prompt', 8000))
+        c.project = str(body, 'project')
+        if (!Array.isArray(body.checklist) || body.checklist.some(x => typeof x !== 'string')) reject(400, 'Invalid checklist')
+        c.checklist = checklistFromTexts(body.checklist as string[]).map(x => x.text)
+      } else if (action === 'publish' && c.status === 'backlog') {
+        if (c.assignee) findMember(ledger, c.assignee)
+        c.status = 'todo'
+      }
       else if (action === 'accept' && c.status === 'in_review' && c.result?.outcome === 'succeeded') c.status = 'done'
       else if (action === 'reject' && c.status === 'in_review') {
         this.comment(c, 'Leader', body)
+        c.reviewFeedback = c.comments.find(x => x.id === body.requestId && x.author === 'Leader')
         if (c.result) c.previousResults.push(c.result); if (c.previousResults.length > 20) c.previousResults.shift()
         c.result = undefined; c.attempt = undefined; c.dispatch = undefined; c.status = 'todo'; c.progress = undefined
-      } else if (action === 'assign' && (c.status === 'todo' || c.status === 'backlog') && c.lane === 'public') {
+      } else if (action === 'assign' && (c.status === 'todo' || c.status === 'backlog') && c.lane === 'public' && neverExecuted(c)) {
         c.assignee = body.assignee ? findMember(ledger, body.assignee).id : undefined
       } else if (action === 'cancel' && c.status !== 'done' && c.status !== 'canceled') {
         c.status = 'canceled'; c.attempt = undefined; c.dispatch = undefined; c.progress = undefined
@@ -135,12 +159,15 @@ export class TeamAuthority {
       const ledger = await readJson(this.file, initial)
       validateLedger(ledger)
       const bound = ledger.members.find(m => !m.revoked && m.tokenHash === digest(token))
-      if (bound?.deviceId && bound.deviceId === body.deviceId) return view(ledger, bound.id)
+      if (bound?.deviceId && bound.deviceId === body.deviceId) {
+        this.seen.set(bound.id, Date.now())
+        return view(ledger, this.seen, bound.id)
+      }
     }
     return editJson(this.file, initial, ledger => {
       validateLedger(ledger)
       const member = this.authenticate(ledger, token, body)
-      if (action === 'state') return view(ledger, member)
+      if (action === 'state') return view(ledger, this.seen, member)
       const c = findCard(ledger, body.id)
       if (!visible(c, member)) return reject(404, 'Task not found')
       if (action === 'comment') { this.comment(c, member, body); return c }
@@ -154,20 +181,37 @@ export class TeamAuthority {
         c.progress = undefined; bump(c); return c
       }
       checkAttempt(c, member, body)
+      if (action === 'begin') {
+        // A server-side start fence is set BEFORE invoking local DSH. A
+        // lost response can be retried for the same grant, but not released.
+        if (c.status !== 'in_progress') reject(409, 'Task no longer running')
+        if (c.dispatch === 'claimed') { c.dispatch = 'starting'; bump(c) }
+        else if (c.dispatch !== 'starting' && c.dispatch !== 'running') reject(409, 'Invalid dispatch state')
+        return c
+      }
+      if (action === 'release') {
+        // Only first grants that have never started can return to the pool.
+        checkVersion(c, body)
+        if (c.lane !== 'public' || c.status !== 'in_progress' || c.dispatch !== 'claimed' || c.result || c.previousResults.length || c.reviewFeedback)
+          reject(409, 'Execution may have started; cannot release this grant')
+        c.status = 'todo'; c.attempt = undefined; c.dispatch = undefined; c.progress = undefined
+        if (c.lane === 'public') c.assignee = undefined
+        bump(c); return c
+      }
       if (action === 'report') {
         const result = normalizeResult(body, c)
         if (c.result) {
           if (JSON.stringify(c.result) !== JSON.stringify(result)) return reject(409, 'Different report already recorded')
           return c
         }
-        if (c.status !== 'in_progress') return reject(409, 'Task no longer running')
+        if (c.status !== 'in_progress' || !['starting','running'].includes(c.dispatch ?? '')) return reject(409, 'Execution has not begun or is no longer running')
         c.result = result; c.dispatch = 'settled'
         // A failed/aborted run is never accepted. The same member can explicitly retry.
         c.status = result.outcome === 'succeeded' ? 'in_review' : 'todo'
         c.progress = undefined; bump(c); return c
       }
       if (action === 'progress') {
-        if (c.status !== 'in_progress') return reject(409, 'Task no longer running')
+        if (c.status !== 'in_progress' || !['starting','running'].includes(c.dispatch ?? '')) return reject(409, 'Execution has not begun or is no longer running')
         const progress = { blocked: body.blocked === true, waitingForHuman: body.waitingForHuman === true }
         if (c.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(c.progress)) { c.dispatch = 'running'; c.progress = progress; bump(c) }
         return c
@@ -195,7 +239,7 @@ export function teamJson(res: ServerResponse, status: number, value: unknown): v
   res.end(JSON.stringify(status < 400 ? { ok: true, value } : { ok: false, error: { code: 'team_error', message: value } }))
 }
 export function teamFailure(res: ServerResponse, error: unknown): void {
-  const status = error instanceof TeamError ? error.status : 400
+  const status = error instanceof TeamError ? error.status : error instanceof SyntaxError ? 400 : 500
   // Don't serialize unexpected filesystem/transport paths or stack traces.
   const message = error instanceof TeamError ? error.message : 'Invalid request or team storage unavailable'
   if (!res.headersSent) teamJson(res, status, message)
@@ -207,7 +251,7 @@ export async function startTeamServer(authority: TeamAuthority, port: number, ho
   await authority.initialize()
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000, maxHeaderSize: 8192 }, (req, res) => {
     void (async () => {
-      const match = /^\/v1\/(state|claim|report|progress|comment)$/.exec(req.url ?? '')
+      const match = /^\/v1\/(state|claim|begin|release|report|progress|comment)$/.exec(req.url ?? '')
       if (!match) return reject(404, 'Unknown team operation')
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
       if (!token) return reject(401, 'Member credential required')

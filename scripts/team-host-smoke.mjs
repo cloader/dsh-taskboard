@@ -132,13 +132,18 @@ try{
   const portProbe=createServer();const port=await listen(portProbe);await new Promise(r=>portProbe.close(r))
   await L.team('config',{mode:'server',port})
   const base='http://127.0.0.1:'+port
-  const ia=(await L.team('invite',{name:'A'})).value,ib=(await L.team('invite',{name:'B'})).value
-  let drop=false, dropped=0
+  let ia=(await L.team('invite',{name:'A'})).value;const ib=(await L.team('invite',{name:'B'})).value
+  let drop=false, dropped=0, blockBegin=false, loseBeginAck=false, rejectReportId=''
   const proxy=createServer(async(req,res)=>{
     try{
       const body=await read(req)
+      if(blockBegin && req.url==='/v1/begin'){res.destroy();return}
+      if(rejectReportId && req.url==='/v1/report' && JSON.parse(body).id===rejectReportId){
+        res.writeHead(409,{'content-type':'application/json'});res.end(JSON.stringify({ok:false,error:{message:'synthetic per-card conflict'}}));return
+      }
       const upstream=await fetch(base+req.url,{method:req.method,headers:{authorization:req.headers.authorization??'','content-type':'application/json'},body})
       const data=await upstream.text()
+      if(loseBeginAck&&req.url==='/v1/begin'&&upstream.ok){res.destroy();return}
       if(drop&&req.url==='/v1/report'&&upstream.ok){dropped++;res.destroy();return}
       res.writeHead(upstream.status,{'content-type':'application/json'});res.end(data)
     }catch{res.destroy()}
@@ -146,9 +151,20 @@ try{
   proxies.push(proxy);await listen(proxy)
   await A.team('config',{mode:'client',url:endpoint(proxy),token:ia.token})
   await B.team('config',{mode:'client',url:base,token:ib.token})
+  const draft=await create(L,'TEAM_DRAFT','public',{backlog:true})
+  assert.equal((await snapshot(A)).cards.some(c=>c.id===draft.id),false)
+  assert.equal((await snapshot(B)).cards.some(c=>c.id===draft.id),false)
+  const edited=(await L.team('edit',{id:draft.id,ifVersion:draft.version,title:'TEAM_DRAFT_EDITED',project:'sample',description:'edited draft',checklist:[]})).value
+  assert.equal(edited.title,'TEAM_DRAFT_EDITED')
+  assert.equal((await L.team('edit',{id:draft.id,ifVersion:draft.version,title:'stale',project:'sample',checklist:[]},true)).status,409)
+  await L.team('publish',{id:draft.id,ifVersion:edited.version})
+  assert.equal((await snapshot(A)).cards.find(c=>c.id===draft.id)?.title,'TEAM_DRAFT_EDITED')
+  await L.team('cancel',{id:draft.id,ifVersion:(await getCard(L,draft.id)).version})
+  assert.ok((await snapshot(L)).members.find(m=>m.id===ia.id).lastSeenAt>0)
+  pass('unpublished draft hidden on real member host; versioned edit, publish and member presence')
   const privateA=await create(L,'TEAM_PRIVATE_A',ia.id), privateB=await create(L,'TEAM_PRIVATE_B',ib.id)
-  assert.deepEqual((await snapshot(A)).cards.map(c=>c.id),[privateA.id])
-  assert.deepEqual((await snapshot(B)).cards.map(c=>c.id),[privateB.id])
+  assert.deepEqual((await snapshot(A)).cards.filter(c=>c.lane!=='public').map(c=>c.id),[privateA.id])
+  assert.deepEqual((await snapshot(B)).cards.filter(c=>c.lane!=='public').map(c=>c.id),[privateB.id])
   assert.equal((await run(B,privateA,true)).status,404)
   assert.ok(!JSON.stringify(await A.get('/team')).includes(ia.token))
   pass('real Leader/A/B DSH hosts, isolated private lanes and known-ID rejection')
@@ -164,12 +180,18 @@ try{
   assert.equal((await getCard(L,privateA.id)).status,'in_review')
   assert.equal((await readFile(join(apath,'sentinel-TEAM_PRIVATE_A.txt'),'utf8')).trim(),'A')
   assert.equal(await exists(join(B.ws,'.dsh-worktrees',am.id,'sentinel-TEAM_PRIVATE_A.txt')),false)
+  // Rotate while an ACK was lost and the local durable outbox is still pending.
+  const oldToken=ia.token
+  ia=(await L.team('rotate',{memberId:ia.id})).value
+  assert.equal((await fetch(base+'/v1/state',{method:'POST',headers:{authorization:'Bearer '+oldToken,'content-type':'application/json'},body:JSON.stringify({deviceId:randomUUID()})})).status,401)
   const beforeRestart=A.model.stats();const firstExecution=am.executions.at(-1).id
   await stop(A);drop=false;await boot(A)
+  assert.equal((await A.team('config',{mode:'client',token:ib.token},true)).ok,false)
+  assert.equal((await A.team('config',{mode:'client',token:ia.token})).ok,true)
   await waitFor(async()=>{const j=(await A.get('/team')).jobs.find(j=>j.cardId===privateA.id);return j?.phase==='synced'?j:null},'durable report replay')
   const replay=await getCard(L,privateA.id)
   assert.equal(replay.version,aReview.version);assert.equal(replay.result.executionId,firstExecution);assert.deepEqual(A.model.stats(),beforeRestart)
-  pass('private A actual DSH Bash + structured report; lost ACK and member restart resend once, no duplicate run',{dropped,beforeRestart})
+  pass('private A actual DSH Bash + structured report; lost ACK, credential rotation and member restart resend once, no duplicate run',{dropped,beforeRestart})
   await run(B,privateB);const bReview=await review(L,privateB.id);reportCheck(bReview,'B')
   const bm=await mirror(B,privateB.id);assert.equal((await readFile(join(bm.executions.at(-1).worktreePath,'sentinel-TEAM_PRIVATE_B.txt'),'utf8')).trim(),'B')
   assert.equal((await L.team('accept',{id:privateB.id,ifVersion:bReview.version})).value.status,'done')
@@ -196,6 +218,44 @@ try{
   assert.equal((await L.team('accept',{id:privateA.id,ifVersion:aAgain.version})).value.status,'done')
   await waitFor(async()=> (await mirror(A,privateA.id)).status==='done','A revised acceptance')
   pass('Leader sends back to original member; valid retry preserves commits/dirty/untracked and reaches acceptance')
+  // A transient failure before the begin fence permits returning the card
+  // to the public pool. A lost ACK after the fence does NOT permit release.
+  const releasable=await create(L,'TEAM_RELEASE','public')
+  const oldStats=A.model.stats()
+  blockBegin=true
+  assert.equal((await run(A,releasable,true)).ok,false)
+  const claimed=await getCard(L,releasable.id);assert.equal(claimed.dispatch,'claimed')
+  assert.deepEqual(A.model.stats(),oldStats)
+  const released=(await A.team('release',{id:releasable.id,ifVersion:claimed.version})).value
+  assert.equal(released.status,'todo');assert.equal(released.assignee,undefined)
+  blockBegin=false
+  await run(B,released);const releasedReview=await review(L,releasable.id);reportCheck(releasedReview,'B')
+  await L.team('accept',{id:releasable.id,ifVersion:releasedReview.version})
+  const beginAck=await create(L,'TEAM_BEGIN_ACK','public')
+  loseBeginAck=true
+  assert.equal((await run(A,beginAck,true)).ok,false)
+  const starting=await getCard(L,beginAck.id);assert.equal(starting.dispatch,'starting')
+  assert.equal((await A.team('release',{id:starting.id,ifVersion:starting.version},true)).status,409)
+  assert.equal((await run(B,starting,true)).ok,false)
+  assert.deepEqual(A.model.stats(),oldStats)
+  loseBeginAck=false
+  await run(A,starting);const beginReview=await review(L,beginAck.id);reportCheck(beginReview,'A')
+  await L.team('accept',{id:beginAck.id,ifVersion:beginReview.version})
+  pass('real host begin fence: failed pre-start releases safely; lost begin ACK forbids release and resumes exactly once')
+  const badReport=await create(L,'TEAM_PER_CARD_FAILURE',ia.id)
+  rejectReportId=badReport.id
+  await run(A,badReport)
+  await waitFor(async()=> (await A.get('/team')).jobs.find(j=>j.cardId===badReport.id && j.error?.includes('synthetic per-card conflict')),'per-card conflict shown')
+  const independent=await create(L,'TEAM_OUTBOX_SECOND',ia.id)
+  await run(A,independent)
+  const independentReview=await review(L,independent.id)
+  reportCheck(independentReview,'A')
+  assert.equal((await getCard(L,badReport.id)).status,'in_progress')
+  rejectReportId=''
+  const recovered=await review(L,badReport.id);reportCheck(recovered,'A')
+  await L.team('accept',{id:independent.id,ifVersion:independentReview.version})
+  await L.team('accept',{id:badReport.id,ifVersion:recovered.version})
+  pass('per-card report conflict does not starve independent outbox; reconnect recovers original report')
   // Public claim race. Only the winning client will dispatch a model.
   const pub=await create(L,'TEAM_PUBLIC','public')
   const beforeA=A.model.stats(),beforeB=B.model.stats()
@@ -222,7 +282,8 @@ try{
   assert.equal((await getCard(L,unassigned.id)).status,'todo')
   assert.deepEqual(B.model.stats(),bBeforeAuto)
   await L.team('accept',{id:assigned.id,ifVersion:automatic.version})
-  await A.team('mapping',{project:'sample',workspaceId:A.workspaceId,auto:false})
+  await A.team('unmap',{project:'sample'})
+  assert.equal((await A.get('/team')).mappings.sample,undefined)
   pass('authorized auto mapping executes public Leader assignment, never unassigned public cards')
   if (process.env.TEAM_GUI_CHROMIUM) {
     const {default: puppeteer}=await import('puppeteer-core')

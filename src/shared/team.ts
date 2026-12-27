@@ -2,7 +2,7 @@ import type { ExecutionReport } from './protocol.ts'
 
 export type TeamMode = 'local' | 'server' | 'client'
 export type TeamStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
-export interface TeamMember { id: string; name: string; revoked: boolean }
+export interface TeamMember { id: string; name: string; revoked: boolean; lastSeenAt?: number }
 export interface TeamComment { id: string; author: string; text: string; at: number }
 export interface TeamResult {
   executionId: string
@@ -22,9 +22,10 @@ export interface TeamCard {
   status: TeamStatus
   version: number
   attempt?: string
-  dispatch?: 'claimed' | 'running' | 'settled'
+  dispatch?: 'claimed' | 'starting' | 'running' | 'settled'
   result?: TeamResult
   previousResults: TeamResult[]
+  reviewFeedback?: TeamComment
   checklist: string[]
   comments: TeamComment[]
   progress?: { blocked: boolean; waitingForHuman: boolean }
