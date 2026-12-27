@@ -122,8 +122,8 @@ function validCards(value: unknown, memberId: string): value is TeamCard[] {
       !Number.isSafeInteger(c.version) || c.version < 1 || (c.lane !== 'public' && c.lane !== memberId) ||
       !['todo', 'in_progress', 'in_review', 'done', 'canceled'].includes(c.status) || c.unpublishedCanceled === true ||
       typeof c.title !== 'string' || typeof c.description !== 'string' || typeof c.prompt !== 'string' ||
-      typeof c.project !== 'string' || !Array.isArray(c.checklist) || c.checklist.length > 30 || c.checklist.some(text => typeof text !== 'string' || text.length > 200)
-      || !Array.isArray(c.comments) || c.comments.some(comment => !comment || typeof comment.id !== 'string' || typeof comment.author !== 'string' || typeof comment.text !== 'string' || !Number.isFinite(comment.at))
+      typeof c.project !== 'string' || !Array.isArray(c.checklist) || c.checklist.length > 30 || c.checklist.some((text: unknown) => typeof text !== 'string' || text.length > 200)
+      || !Array.isArray(c.comments) || c.comments.some((comment: { id?: unknown; author?: unknown; text?: unknown; at?: unknown } | null | undefined) => !comment || typeof comment.id !== 'string' || typeof comment.author !== 'string' || typeof comment.text !== 'string' || !Number.isFinite(comment.at))
       || !validProgress(c) ||
       !Array.isArray(c.previousResults) || !validAttachmentMetadata(c.attachments)) return false
     ids.add(c.id)
