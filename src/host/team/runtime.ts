@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeTeamListener, defaultTeamListener, parseTeamListener, preflightTeamListener, type TeamListenerServer } from './listener.ts'
+import { defaultTeamListener, parseTeamListener, preflightTeamListener, type TeamListenerServer } from './listener.ts'
 import { join } from 'node:path'
 import type { TeamCard, TeamLocalState, TeamMapping, TeamMode, TeamResult, TeamState, TeamListenerConfig } from '../../shared/team.ts'
 import { checklistFromTexts, defaultIsolationOf, newCommentId, type TaskRecord } from '../../shared/protocol.ts'
@@ -8,12 +8,14 @@ import type { ExecutionService } from '../execution.ts'
 import type { WorkspaceFace } from '../tools.ts'
 import { humanWaiting } from '../../shared/human-wait.ts'
 import { atomicJson, readJson } from './persistence.ts'
-import { startTeamServer, TeamAuthority, TeamError } from './server.ts'
+import { startTeamServer, closeTeamServer, TeamAuthority, TeamError } from './server.ts'
 import { applyTeamSync, TEAM_SYNC_VERSION, type TeamSyncSnapshot } from './sync.ts'
 import { collectTeamGitEvidence, previewTeamDelivery, normalizeDeliveryLinks } from './delivery.ts'
+import { TeamEventClient, sameEventTarget, type TeamEventTarget, type TeamEventNotice } from './event-client.ts'
+import { TeamOfflineSnapshot, type TeamOfflineIdentity } from './offline.ts'
 
 type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[] } }
-type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[] }
+type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[]; offlineSnapshotBlocked?: true }
 const initial = (): Config => ({ schema: 1, deviceId: randomUUID(), mode: 'local', port: 18680, mappings: {}, jobs: [] })
 const hash = (x: string) => createHash('sha256').update(x).digest('hex')
 const isPending = (j: Job) => j.phase === 'prepared' || j.phase === 'dispatched'
@@ -58,13 +60,18 @@ export class TeamRuntime {
   private lane: Promise<unknown> = Promise.resolve()
   private cache?: TeamState
   private cursor?: string
+  private cachedAt?: number
+  private readonly offline: TeamOfflineSnapshot
+  private readonly events = new TeamEventClient((event, target) => this.onTeamEvent(event, target))
   private error?: string
   private disposed = false
   private polling = false
+  private wakePending = false
   private readonly leaderListeners = new Set<(enabled: boolean) => void>()
   private ready: Promise<void>
   constructor(directory: string, private store: TaskStore, private execution: ExecutionService, private workspaces: WorkspaceFace, ready: Promise<unknown>) {
     this.file = join(directory, 'dsh-taskboard-team-client.json')
+    this.offline = new TeamOfflineSnapshot(join(directory, 'dsh-taskboard-team-snapshot.json'))
     this.authority = new TeamAuthority(join(directory, 'dsh-taskboard-team-server.json'))
     this.ready = ready.then(async () => {
       this.config = await readJson(this.file, initial)
@@ -77,12 +84,17 @@ export class TeamRuntime {
         }
         catch { this.error = 'Team listener could not start; check port and re-save configuration' }
       }
-      if (this.disposed) { this.server?.close(); return }
-      this.timer = setInterval(() => {
-        if (this.polling || this.config.mode !== 'client') return
-        this.polling = true
-        void this.serial(() => this.tick()).catch(() => {}).finally(() => { this.polling = false })
-      }, 2500)
+      if (this.disposed) { closeTeamServer(this.server); return }
+      const identity = this.offlineIdentity()
+      if (identity && !this.config.offlineSnapshotBlocked) {
+        const saved = await this.offline.restore(identity)
+        if (saved) {
+          this.cache = saved.state; this.cachedAt = saved.capturedAt
+          this.error = 'Saved team snapshot (offline); reconnect to synchronize'
+        }
+      } else await this.offline.clear().catch(() => {})
+      if (this.disposed) { closeTeamServer(this.server); return }
+      this.timer = setInterval(() => this.wakeClient(), 2500)
       this.timer.unref?.()
       this.notifyLeaderAvailability()
     })
@@ -129,18 +141,74 @@ export class TeamRuntime {
     if (!this.config.url || !this.config.token) throw new TeamError(400, 'Client is not connected')
     return remote<T>(this.config.url, this.config.token, action, { ...(body as Record<string, unknown>), deviceId: this.config.deviceId })
   }
-  private clearCache(): void { this.cache = undefined; this.cursor = undefined }
-  private checkIdentity(raw: unknown): void {
+  private eventTarget(): TeamEventTarget | undefined {
+    const { mode, url, token, deviceId } = this.config
+    return mode === 'client' && url && token && deviceId ? { url, token, deviceId } : undefined
+  }
+  private offlineIdentity(): TeamOfflineIdentity | undefined {
+    const target = this.eventTarget(), { serverId, memberId } = this.config
+    return target && serverId && memberId ? { serverId, memberId, url: target.url, deviceId: target.deviceId, credentialHash: hash(target.token) } : undefined
+  }
+  private wakeClient(fromEvent = false): void {
+    if (this.disposed || this.config.mode !== 'client') return
+    if (this.polling) { if (fromEvent) this.wakePending = true; return }
+    this.polling = true
+    void this.serial(() => this.tick()).catch(() => {}).finally(() => {
+      this.polling = false
+      if (this.wakePending) { this.wakePending = false; this.wakeClient() }
+    })
+  }
+  private onTeamEvent(event: TeamEventNotice, target: TeamEventTarget): void {
+    if (this.disposed || !sameEventTarget(target, this.eventTarget())) return
+    if (event === 'wake') { this.wakeClient(true); return }
+    // A scoped authenticated stream was explicitly revoked. Recheck the
+    // target inside the lane: an old stream cannot clear a new credential.
+    void this.serial(async () => {
+      if (!sameEventTarget(target, this.eventTarget())) return
+      await this.clearCache(true)
+      this.error = 'Invalid or revoked member credential'
+      await this.tick()
+    }).catch(() => {})
+  }
+  private async discardOffline(block = false): Promise<void> {
+    this.cachedAt = undefined
+    // If a disk unlink fails (or the host crashes between invalidation and
+    // removal), the durable config blocker prevents showing revoked data.
+    if (block && this.config.mode === 'client' && !this.config.offlineSnapshotBlocked) {
+      try { await this.save({ ...this.config, offlineSnapshotBlocked: true }) }
+      catch { console.warn('[dsh-taskboard] Team snapshot invalidation config unavailable') }
+    }
+    try { await this.offline.clear() }
+    catch { console.warn('[dsh-taskboard] Team snapshot removal unavailable') }
+  }
+  private async clearCache(block = false): Promise<void> {
+    this.cache = undefined; this.cursor = undefined; this.events.stop(); this.wakePending = false
+    await this.discardOffline(block)
+  }
+  private async rememberOffline(state: TeamState): Promise<void> {
+    const identity = this.offlineIdentity()
+    if (!identity) return
+    try {
+      this.cachedAt = await this.offline.remember(identity, state)
+      // Unblock only after a NEW, identity-matched durable snapshot exists.
+      if (this.cachedAt !== undefined && this.config.offlineSnapshotBlocked) {
+        const next = { ...this.config }; delete next.offlineSnapshotBlocked; await this.save(next)
+      }
+    } catch {
+      await this.discardOffline(true)
+    }
+  }
+  private async checkIdentity(raw: unknown): Promise<void> {
     const state = raw as Partial<TeamState> | null
     if (state?.serverId !== this.config.serverId || state?.memberId !== this.config.memberId) {
-      this.clearCache()
+      await this.clearCache(true)
       throw new TeamError(409, 'Server/member identity changed; execution is blocked')
     }
   }
   private async readSnapshot(): Promise<TeamSyncSnapshot> {
     const base = this.cache && this.cursor ? { state: this.cache, cursor: this.cursor } : undefined
     const raw = await this.call<unknown>('state', { sync: TEAM_SYNC_VERSION, ...(base ? { cursor: base.cursor } : {}) })
-    this.checkIdentity(raw)
+    await this.checkIdentity(raw)
     try { return applyTeamSync(raw, base) }
     catch {
       // A missing/mismatched delta base or malformed delta cannot modify the
@@ -148,7 +216,7 @@ export class TeamRuntime {
       this.cursor = undefined
       if (base) {
         const full = await this.call<unknown>('state', { sync: TEAM_SYNC_VERSION })
-        this.checkIdentity(full)
+        await this.checkIdentity(full)
         try { return applyTeamSync(full) } catch { /* fail closed */ }
       }
       throw new TeamError(502, 'Invalid team synchronization response')
@@ -162,12 +230,15 @@ export class TeamRuntime {
     await this.store.syncFromDisk()
     await this.reconcile(snapshot.state)
     this.cache = snapshot.state; this.cursor = snapshot.cursor; this.error = undefined
+    await this.rememberOffline(snapshot.state)
+    const target = this.eventTarget()
+    if (target && !this.disposed) this.events.start(target)
     return snapshot.state
   }
   private async refresh(): Promise<TeamState> {
     try { return await this.commitSnapshot(await this.readSnapshot()) }
     catch (err) {
-      if (err instanceof TeamError && [401, 403].includes(err.status)) this.clearCache()
+      if (err instanceof TeamError && [401, 403].includes(err.status)) await this.clearCache(true)
       throw err
     }
   }
@@ -218,13 +289,13 @@ export class TeamRuntime {
         let newServer: TeamListenerServer | undefined
         if (mustClose && oldServer) {
           this.server = undefined; this.notifyLeaderAvailability()
-          await closeTeamListener(oldServer)
+          await closeTeamServer(oldServer)
         }
         try {
           newServer = await startTeamServer(this.authority, port, next.listener.host, next.listener.tls)
           await this.save(next)
         } catch (err) {
-          if (newServer) await closeTeamListener(newServer)
+          if (newServer) await closeTeamServer(newServer)
           if (mustClose) {
             try {
               this.server = await startTeamServer(this.authority, oldPort, previous.host, previous.tls)
@@ -234,13 +305,13 @@ export class TeamRuntime {
           throw err instanceof TeamError ? err : new TeamError(409, 'Could not start or save the team listener; check address, port and TLS files')
         }
         this.server = newServer; newServer.once('close', () => this.notifyLeaderAvailability())
-        if (!mustClose && oldServer) await closeTeamListener(oldServer)
-        this.error = undefined; this.clearCache(); return
+        if (!mustClose && oldServer) await closeTeamServer(oldServer)
+        this.error = undefined; await this.clearCache(); return
       }
     }
     await this.save(next)
-    if (mode !== 'server') { const old = this.server; this.server = undefined; if (old) await closeTeamListener(old) }
-    this.clearCache()
+    if (mode !== 'server') { const old = this.server; this.server = undefined; if (old) await closeTeamServer(old) }
+    await this.clearCache()
     this.error = undefined
     if (initialSnapshot) {
       try { await this.commitSnapshot(initialSnapshot) }
@@ -395,7 +466,7 @@ export class TeamRuntime {
         break // at most one auto dispatch attempt per tick
       }
     } catch (err) {
-      if (err instanceof TeamError && [401, 403].includes(err.status)) this.clearCache()
+      if (err instanceof TeamError && [401, 403].includes(err.status)) await this.clearCache(true)
       this.error = err instanceof TeamError ? err.message : 'Team connection unavailable; local work retained'
     }
   }
@@ -404,7 +475,7 @@ export class TeamRuntime {
     if (this.config.mode === 'client') await this.tick()
     return { mode: this.config.mode, port: this.config.port, listener: this.config.listener ?? defaultTeamListener(), serverUrl: this.config.url,
       connected: this.config.mode === 'server' ? this.server?.listening === true : this.config.mode === 'client' && this.cache !== undefined && this.error === undefined,
-      error: this.error, state: this.cache, mappings: this.config.mappings,
+      error: this.error, state: this.cache, cachedAt: this.cachedAt, eventsConnected: this.config.mode === 'client' && this.events.connected, mappings: this.config.mappings,
       workspaces: this.workspaces.list().map(({ id, title }) => ({ id, title })),
       jobs: this.config.jobs.map(({ cardId, attempt, localId, phase, error }) => ({ cardId, attempt, localId, phase, error })) }
   }
@@ -421,7 +492,7 @@ export class TeamRuntime {
         if (this.hasRunningLocalJob()) throw new TeamError(409, 'Stop local running tasks before detaching')
         const next = structuredClone(this.config)
         for (const job of next.jobs.filter(isPending)) { job.phase = 'stale'; job.error = 'Locally detached by owner; unsent result retained' }
-        next.mode = 'local'; await this.save(next); this.clearCache(); this.error = undefined
+        next.mode = 'local'; await this.save(next); await this.clearCache(); this.error = undefined
         return this.localState()
       }
       if (this.config.mode === 'server') {
@@ -484,5 +555,5 @@ export class TeamRuntime {
       throw new TeamError(403, 'Leader-only operation')
     })
   }
-  dispose(): void { this.disposed = true; this.notifyLeaderAvailability(); this.leaderListeners.clear(); if (this.timer) clearInterval(this.timer); this.server?.close(); this.server?.closeAllConnections() }
+  dispose(): void { this.disposed = true; this.notifyLeaderAvailability(); this.leaderListeners.clear(); if (this.timer) clearInterval(this.timer); this.events.stop(); closeTeamServer(this.server); this.server?.closeAllConnections() }
 }

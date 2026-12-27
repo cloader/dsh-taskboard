@@ -78,6 +78,10 @@ export interface TeamLocalState {
   port?: number
   connected: boolean
   error?: string
+  /** Timestamp of the last durably cached authoritative view (display only). */
+  cachedAt?: number
+  /** Member wake stream availability; polling still works when false. */
+  eventsConnected?: boolean
   state?: TeamState
   mappings: Record<string, TeamMapping>
   workspaces: Array<{ id: string; title: string }>

@@ -1,12 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { makeTeamListener, validateTeamListener, type TeamListenerServer } from './listener.ts'
+import { closeTeamListener, makeTeamListener, validateTeamListener, type TeamListenerServer } from './listener.ts'
 import { normalizeExecutionReport, normalizeTitle, normalizePrompt, checklistFromTexts, normalizeBody } from '../../shared/protocol.ts'
 import type { TeamCard, TeamDeliveryShare, TeamMember, TeamResult, TeamState, TeamTlsFiles } from '../../shared/team.ts'
 import { editJson, readJson } from './persistence.ts'
 import { TeamSyncCursors, TEAM_SYNC_VERSION } from './sync.ts'
 import { normalizeGitEvidence, normalizeDeliveryLinks, normalizeSharedPatch } from './delivery.ts'
 import { uploadAttachment, downloadAttachment, exportTeamCards } from './assets.ts'
+import { TeamEventHub, type TeamEventBinding } from './events.ts'
 
 type StoredMember = TeamMember & { tokenHash: string; deviceId?: string }
 // Private receipts, never returned by view() or member APIs. The session is
@@ -98,12 +99,49 @@ function normalizeResult(body: Record<string, unknown>, c: TeamCard): TeamResult
 export class TeamAuthority {
   private readonly seen = new Map<string, number>()
   private readonly syncCursors = new TeamSyncCursors()
+  private readonly eventListeners = new Set<() => void>()
   constructor(private file: string) {}
   async initialize(): Promise<void> { await editJson(this.file, initial, l => { validateLedger(l) }) }
   async state(): Promise<TeamState> {
     const ledger = await readJson(this.file, initial)
     validateLedger(ledger)
     return view(ledger, this.seen)
+  }
+  watchEventChanges(wake: () => void): () => void {
+    this.eventListeners.add(wake)
+    return () => { this.eventListeners.delete(wake) }
+  }
+  private async write<R>(edit: (ledger: Ledger) => R | Promise<R>): Promise<R> {
+    const result = await editJson(this.file, initial, edit)
+    // The listener only schedules a scoped read; never leak the mutation
+    // itself and never emit before the atomic ledger rename succeeded.
+    for (const wake of this.eventListeners) { try { wake() } catch { /* poll fallback */ } }
+    return result
+  }
+  private eventStamp(ledger: Ledger, memberId: string): string {
+    return digest(JSON.stringify([
+      ledger.members.filter(m => !m.revoked).map(m => [m.id, m.name]),
+      ledger.cards.filter(c => visible(c, memberId)).map(c => [c.id, c.version]),
+    ]))
+  }
+  async authorizeEvent(token: string, deviceId: unknown): Promise<{ binding: TeamEventBinding; stamp: string }> {
+    const ledger = await readJson(this.file, initial)
+    validateLedger(ledger)
+    const tokenHash = digest(token)
+    const m = ledger.members.find(m => !m.revoked && m.tokenHash === tokenHash) ?? reject(401, 'Invalid or revoked member credential')
+    if (typeof deviceId !== 'string' || !/^[a-f0-9-]{36}$/.test(deviceId)) return reject(400, 'Invalid device identity')
+    // Streaming never binds a new invitation: state API establishes identity.
+    if (!m.deviceId || m.deviceId !== deviceId) return reject(403, 'Connect and bind the member device first')
+    return { binding: { serverId: ledger.serverId, memberId: m.id, deviceId, tokenHash }, stamp: this.eventStamp(ledger, m.id) }
+  }
+  async eventStamps(bindings: TeamEventBinding[]): Promise<Array<string | undefined>> {
+    const ledger = await readJson(this.file, initial)
+    validateLedger(ledger)
+    return bindings.map(binding => {
+      const valid = ledger.serverId === binding.serverId && ledger.members.some(m =>
+        !m.revoked && m.id === binding.memberId && m.deviceId === binding.deviceId && m.tokenHash === binding.tokenHash)
+      return valid ? this.eventStamp(ledger, binding.memberId) : undefined
+    })
   }
   private authenticate(ledger: Ledger, token: string, body: Record<string, unknown>): string {
     const m = ledger.members.find(m => !m.revoked && m.tokenHash === digest(token)) ?? reject(401, 'Invalid or revoked member credential')
@@ -126,7 +164,7 @@ export class TeamAuthority {
       const {executionId, links, patch, sharedAt} = d
       return {executionId, links, ...(patch ? {patch} : {}), sharedAt}
     }
-    return editJson(this.file, initial, async ledger => {
+    return this.write(async ledger => {
       validateLedger(ledger)
       if (action === 'export') return exportTeamCards(ledger.cards, ledger.members, body, reject)
       if (action === 'invite') {
@@ -216,7 +254,7 @@ export class TeamAuthority {
     const input = agentDispatchInput(body)
     const requestKey = digest(input.requestId)
     const inputHash = digest(JSON.stringify(input))
-    return editJson(this.file, initial, ledger => {
+    return this.write(ledger => {
       validateLedger(ledger)
       const prior = ledger.agentDispatches?.[requestKey]
       if (prior) {
@@ -280,7 +318,7 @@ export class TeamAuthority {
         return this.memberView(ledger, bound.id, body)
       }
     }
-    return editJson(this.file, initial, async ledger => {
+    return this.write(async ledger => {
       validateLedger(ledger)
       const member = this.authenticate(ledger, token, body)
       if (action === 'state') return this.memberView(ledger, member, body)
@@ -384,21 +422,35 @@ export function teamFailure(res: ServerResponse, error: unknown): void {
   if (!res.headersSent) teamJson(res, status, message)
   else res.end()
 }
+const teamEventHubs = new WeakMap<TeamListenerServer, TeamEventHub>()
+/** End authenticated event streams before closing a listener, including HTTPS. */
+export async function closeTeamServer(server: TeamListenerServer | undefined): Promise<void> {
+  if (!server) return
+  teamEventHubs.get(server)?.close()
+  await closeTeamListener(server)
+}
 export async function startTeamServer(authority: TeamAuthority, port: number, host = '127.0.0.1', tls?: TeamTlsFiles): Promise<TeamListenerServer> {
   let config: ReturnType<typeof validateTeamListener>
   try { config = validateTeamListener(host, tls) } catch (err) { return reject(400, (err as Error).message) }
   await authority.initialize()
-  const server = await makeTeamListener(config, (req, res) => {
+  const events = new TeamEventHub(authority, reject)
+  let server: TeamListenerServer
+  try { server = await makeTeamListener(config, (req, res) => {
     void (async () => {
-      const match = /^\/v1\/(state|claim|begin|release|report|progress|comment|delivery-share|attachment-upload|attachment-download|export)$/.exec(req.url ?? '')
+      const match = /^\/v1\/(state|claim|begin|release|report|progress|comment|delivery-share|attachment-upload|attachment-download|export|events)$/.exec(req.url ?? '')
       if (!match) return reject(404, 'Unknown team operation')
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
       if (!token) return reject(401, 'Member credential required')
+      if (match[1] === 'events') return events.open(req, res, token)
       const value = await authority.member(match[1]!, token, await teamBody(req, match[1]!))
       teamJson(res, 200, value)
     })().catch(error => teamFailure(res, error))
-  })
+  }) } catch (err) { events.close(); throw err }
   server.maxConnections = 100
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, config.host, () => { server.off('error', reject); resolve() }) })
+  teamEventHubs.set(server, events)
+  server.once('close', () => events.close())
+  try {
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, config.host, () => { server.off('error', reject); resolve() }) })
+  } catch (err) { events.close(); throw err }
   return server
 }
