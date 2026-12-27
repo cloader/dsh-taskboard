@@ -163,11 +163,27 @@ Available in any session. Project boundary: only sessions belonging to the task'
 - Agents can report or clear waits with `taskboard_update` using `waitingForHuman` and `waitingReason`. Describe the action needed without entering credentials. JSON backups preserve these fields; HTTP updates accept `waitingForHuman: null` to restore automatic recognition.
 - Review/done cards summarize the latest execution. Details foreground its report and acceptance checklist, with earlier reports in history. Verification notes are reported evidence, not a guarantee of success; some tasks require no file changes.
 
+### Team collaboration (optional)
+
+1. Open Team from the board toolbar and choose Server. Enter a local IPv4 address, port, and PEM certificate and key paths. LAN discovery is opt-in. Team service listens on its own HTTPS port.
+2. On the Client, discover the server or enter its HTTPS address. Compare the SHA-256 certificate fingerprint with the Leader before connecting. After applying, compare the pairing code with the Leader to confirm admission.
+3. Publish tasks in a member's private space or the shared space. Members bind the task's project key to a local DSH workspace and claim or execute the task. Automatic execution requires a local opt-in per binding. Unassigned shared tasks are claimed manually.
+4. The Client reports results, comments and checklist progress. The Leader accepts or returns the delivery. Reconnection preserves an authorized identity, and a local journal retries pending reports.
+
+Team tasks sync reports, comments, and checklists. Image attachments and session contents remain on their devices. The server uses IPv4, and discovery is limited to LANs that support mDNS.
+
+Use an existing PEM pair or generate a certificate for an owned team instance on your LAN as shown below. Recheck the fingerprint on the Client after replacing the certificate.
+
+```sh
+umask 077
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=dsh-taskboard-team' -keyout team-key.pem -out team-cert.pem
+```
+
 ## Safety
 
 - **Acceptance authority belongs to humans**: agent calls moving a task to *done* are rejected by the code-level protocol gate (a prompt suggestion, not); held tasks cannot be preempted; cross-project claims are rejected.
 - **Worktree isolation is a convention, not a sandbox**: execution sessions have full tool permissions; isolation relies on the branch convention and is unsuitable for untrusted code.
-- **Local data**: the ledger, templates, and image attachments remain local, and Board Settings can migrate their data directory; nothing is sent anywhere and no tokens / API keys are required.
+- **Data scope**: the personal ledger, templates, and image attachments stay on the device. Team mode syncs team tasks and submitted execution information with the configured team server.
 
 ## Configuration & Data
 

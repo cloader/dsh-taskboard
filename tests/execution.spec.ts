@@ -114,6 +114,45 @@ const workspaces = {
 }
 
 describe('ExecutionService', () => {
+  it('admits a team projection once through the runner-only entry', async () => {
+    const store = await storeWith(task({ teamProjection: true }), task({ id: 'ordinary' }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000, setPermission: () => {} })
+    try {
+      for (const trigger of ['manual', 'scheduled', 'comment'] as const) {
+        expect(await svc.run('t-run', trigger)).toEqual({ ok: false, error: 'team_projection_restricted' })
+      }
+      expect(await svc.runTeamProjection('ordinary')).toMatchObject({ ok: false })
+      expect(await svc.runTeamProjection('t-run')).toMatchObject({ ok: true })
+      agents.idle()
+      await waitFor(() => store.get('t-run')?.executions[0]?.outcome === 'succeeded')
+      expect(await svc.runTeamProjection('t-run')).toMatchObject({ ok: false })
+      expect(agents.created).toHaveLength(1)
+    } finally { svc.dispose() }
+  })
+
+  it('keeps another host team execution uncertain during reconciliation', async () => {
+    const store = await storeWith(task({ teamProjection: true, status: 'in_progress',
+      executions: [{ id: 'other-host', sessionId: 'other-session', trigger: 'manual', outcome: 'running' }] }))
+    const svc = new ExecutionService({ store, agents: fakeAgents(), workspaces, events: fakeEvents(), now: () => 1_000 })
+    try {
+      await svc.reconcile()
+      expect(store.get('t-run')).toMatchObject({ status: 'in_progress', executions: [{ outcome: 'running' }] })
+    } finally { svc.dispose() }
+  })
+
+  it('stops a team projection when the local session permission cannot be applied', async () => {
+    const store = await storeWith(task({ teamProjection: true }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000,
+      setPermission: () => { throw new Error('permission unavailable') } })
+    try {
+      expect(await svc.runTeamProjection('t-run')).toEqual({ ok: false, error: 'Could not apply local team execution permission' })
+      expect(agents.followups).toHaveLength(0)
+      expect(store.get('t-run')?.executions[0]?.outcome).toBe('failed')
+    } finally { svc.dispose() }
+  })
+
   it.each(['manual', 'scheduled', 'comment'] as const)('skips the %s dependency gate when dependencies are disabled', async trigger => {
     const store = await storeWith(task({ id: 't-prior' }), task({ blockedBy: ['t-prior'], ...(trigger === 'comment' ? { status: 'in_review' as const } : {}) }))
     await store.mutate('settings-updated', ledger => { ledger.settings = { dependenciesEnabled: false }; return [] })

@@ -170,6 +170,7 @@ export const ru: TaskboardDict = {
 
   // ── board toolbar & columns (TaskBoard) ───────────────────────────
   'board.title': 'Доска задач агента',
+  'board.team': 'Команда',
   'board.count.tasks': '{n} задач · ред. {rev}',
   'board.action.newTask': '+ Новая задача ▼',
   'board.action.blankTask': 'Пустая задача',

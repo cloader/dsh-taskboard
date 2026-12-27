@@ -289,7 +289,7 @@ export class TaskStore {
   boardSnapshot(): BoardLedger {
     this.assertReadable()
     const { schemaVersion, revision, settings, tasks } = this.ledger
-    return deepFreeze(structuredClone({ schemaVersion, revision, settings, tasks: tasks.map(projectBoardCard) }))
+    return deepFreeze(structuredClone({ schemaVersion, revision, settings, tasks: tasks.filter(t => !t.teamProjection).map(projectBoardCard) }))
   }
 
   /** Find a task by id (frozen clone; internal state is never handed out). */

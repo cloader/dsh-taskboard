@@ -396,6 +396,12 @@ function exclusiveHoldGuard(task: TaskRecord, sessionId: string): void {
   }
 }
 
+function projectionGuard(task: TaskRecord, sessionId: string): void {
+  if (task.teamProjection && (!sessionId || !task.executions.some(e => e.sessionId === sessionId && e.outcome === 'running'))) {
+    throw new ToolError(ERR.forbidden, 'team_projection_restricted')
+  }
+}
+
 /**
  * Find a live (non-trashed) task INSIDE a mutator (R1: every guard must run
  * on the fresh draft the serial queue hands us, never on a pre-read clone —
@@ -498,7 +504,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         if (a.status !== undefined) asStatus(a.status)
         if (a.urgency !== undefined) asUrgency(a.urgency)
         const tasks = store.snapshot().tasks.filter(t =>
-          (workspaceId === undefined || t.workspaceId === workspaceId)
+          !t.teamProjection && (workspaceId === undefined || t.workspaceId === workspaceId)
           && (a.status === undefined || t.status === a.status)
           && (a.urgency === undefined || t.urgency === a.urgency)
           && (a.includeTrashed === true || t.trashedAt === undefined))
@@ -524,11 +530,12 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         return [{ type: 'text', text: v.task === undefined ? '任务不存在。' : taskDetail(v.task) }]
       },
     },
-    async execute(args: { id: string }) {
+    async execute(args: { id: string }, exec: unknown) {
       try {
         const { id } = args
         const task = store.get(id)
         if (task === undefined || task.trashedAt !== undefined) throw new ToolError(ERR.notFound, `no task ${id}`)
+        if (task.teamProjection) projectionGuard(task, caller(exec as ToolRunContext).sessionId)
         const snapshot = store.snapshot()
         return json({ task: { ...task, ...(dependenciesEnabled(snapshot.settings) ? { dependencies: dependencyState(snapshot.tasks, task) } : {}), effectivePrompt: effectivePrompt(task) } })
       } catch (error) { fail(error) }
@@ -733,6 +740,8 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         let next: TaskRecord | undefined
         await store.mutate('task-updated', ledger => {
           const { index, task } = liveTaskAt(ledger, args.id)
+          projectionGuard(task, actor.sessionId)
+          if (task.teamProjection && args.permission !== undefined) throw new ToolError(ERR.forbidden, 'team_projection_restricted')
           versionGuard(task, args.ifVersion)
           if (task.status === 'archived') throw new ToolError(ERR.invalidTransition, 'archived tasks are immutable')
           next = structuredClone(task)
@@ -793,6 +802,9 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         let affectedDependents: Array<{ id: string; title: string }> = []
         await store.mutate('task-moved', ledger => {
           const { index, task } = liveTaskAt(ledger, args.id)
+          if (task.teamProjection && (task.claimedBy !== actor.sessionId || to !== 'in_review')) {
+            throw new ToolError(ERR.forbidden, 'team_projection_restricted')
+          }
           versionGuard(task, args.ifVersion)
           beforeTask = task
           if (dependenciesEnabled(ledger.settings) && (to === 'canceled' || (to === 'archived' && task.status === 'canceled'))) affectedDependents = referencingTasks(ledger.tasks, task.id).map(({ id, title }) => ({ id, title }))
@@ -895,6 +907,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         let next: TaskRecord | undefined
         await store.mutate('comment-added', ledger => {
           const { index, task } = liveTaskAt(ledger, args.id)
+          projectionGuard(task, sessionId)
           if (task.status === 'archived') throw new ToolError(ERR.invalidTransition, 'archived tasks are immutable')
           next = structuredClone(task)
           next.comments.push(comment)
@@ -928,10 +941,11 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         return [{ type: 'text', text: `评论 ${list.length} 条：\n${lines.join('\n')}` }]
       },
     },
-    async execute(args: { id: string }) {
+    async execute(args: { id: string }, exec: unknown) {
       try {
         const task = store.get(args.id)
         if (task === undefined || task.trashedAt !== undefined) throw new ToolError(ERR.notFound, `no task ${args.id}`)
+        if (task.teamProjection) projectionGuard(task, caller(exec as ToolRunContext).sessionId)
         return json({ comments: task.comments })
       } catch (error) { fail(error) }
     },
@@ -964,6 +978,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         let next: TaskRecord | undefined
         await store.mutate('task-deleted', ledger => {
           const { index, task } = liveTaskAt(ledger, args.id)
+          if (task.teamProjection) throw new ToolError(ERR.forbidden, 'team_projection_restricted')
           versionGuard(task, args.ifVersion)
           assertNotReferenced(ledger, task.id)
           exclusiveHoldGuard(task, actor.sessionId)
@@ -1029,6 +1044,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
         let next: TaskRecord | undefined
         await store.mutate('task-updated', ledger => {
           const { index, task } = liveTaskAt(ledger, args.id)
+          projectionGuard(task, actor.sessionId)
           versionGuard(task, args.ifVersion)
           if (task.status === 'archived') throw new ToolError(ERR.invalidTransition, 'archived tasks are immutable')
           next = structuredClone(task)

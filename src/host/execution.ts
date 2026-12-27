@@ -565,18 +565,27 @@ export class ExecutionService {
    * @returns the immediate result; settlement lands in the ledger.
    */
   async run(taskId: string, trigger: ExecutionRecord['trigger'], options?: RunOptions): Promise<RunRequestResult> {
+    return this.dispatch(taskId, trigger, options, false)
+  }
+
+  /** Internal host entry. Network and tool callers only reach run(). */
+  runTeamProjection(taskId: string, authorize: () => Promise<boolean> = async () => true): Promise<RunRequestResult> {
+    return this.dispatch(taskId, 'manual', undefined, true, authorize)
+  }
+
+  private async dispatch(taskId: string, trigger: ExecutionRecord['trigger'], options: RunOptions | undefined, team: boolean, authorize?: () => Promise<boolean>): Promise<RunRequestResult> {
     if (this.starting.has(taskId)) return { ok: false, error: 'task startup is already in progress' }
     const startup: { previousStatus?: TaskRecord['status'] } = {}
     this.starting.set(taskId, startup)
     try {
-      return await this.startRun(taskId, trigger, options, startup)
+      return await this.startRun(taskId, trigger, options, startup, team, authorize)
     } finally {
       this.starting.delete(taskId)
     }
   }
 
   private async startRun(taskId: string, trigger: ExecutionRecord['trigger'], options: RunOptions | undefined,
-    startup: { previousStatus?: TaskRecord['status'] }): Promise<RunRequestResult> {
+    startup: { previousStatus?: TaskRecord['status'] }, team: boolean, authorize?: () => Promise<boolean>): Promise<RunRequestResult> {
     if (this.disposed) return { ok: false, error: 'execution service is disposed' }
     const max = typeof this.deps.maxConcurrent === 'function' ? this.deps.maxConcurrent() : this.deps.maxConcurrent ?? DEFAULT_MAX_CONCURRENT
     if (this.runs.size >= max) {
@@ -623,6 +632,11 @@ export class ExecutionService {
       const target = ledger.tasks.find(t => t.id === taskId)
       if (target === undefined || target.trashedAt !== undefined) {
         gate = `no task ${taskId}`
+        return undefined
+      }
+      if (team !== !!target.teamProjection || team !== !!task.teamProjection
+        || (team && (target.status !== 'todo' || target.executions.length !== 0 || target.workspaceId !== task.workspaceId || target.version !== task.version))) {
+        gate = 'team_projection_restricted'
         return undefined
       }
       const dependencyGate = trigger === 'scheduled' ? 'scheduled' : trigger === 'comment' || target.status === 'in_review' ? 'review' : 'manual'
@@ -867,10 +881,14 @@ export class ExecutionService {
     await this.deps.workspaces.attach(task.workspaceId, sessionId).catch(() => { /* cosmetic */ })
 
     // 3a. Apply execution session permission (0.5.5; 'workspace-write' | 'read-only' | 'danger-full-access').
-    if (this.deps.setPermission !== undefined) {
-      try {
-        this.deps.setPermission(sessionId, task.permission ?? DEFAULT_PERMISSION)
-      } catch { /* best effort */ }
+    try {
+      if (team && !this.deps.setPermission) throw new Error('Session permissions unavailable')
+      await this.deps.setPermission?.(sessionId, task.permission ?? DEFAULT_PERMISSION)
+    } catch {
+      if (team) {
+        if (!handle.borrowed) await handle.dispose().catch(() => {})
+        return failStart('Could not apply local team execution permission')
+      }
     }
 
     // 3b. Best-effort rename: pin the session title to the task title so the
@@ -898,6 +916,11 @@ export class ExecutionService {
       if (target.status === 'in_progress' && target.claimedBy === initialClaim) target.claimedBy = sessionId
       return [target]
     })
+
+    if (authorize && !await authorize().catch(() => false)) {
+      if (!handle.borrowed) await handle.dispose().catch(() => {})
+      return failStart('Team claim is no longer authorized')
+    }
 
     // Attach/ledger writes above may yield to manual activity or cancellation.
     // Do not inject a scheduled prompt into an already running conversation.
@@ -1275,7 +1298,7 @@ export class ExecutionService {
       for (const task of ledger.tasks) {
         let dirty = false
         for (const execution of task.executions) {
-          if (execution.outcome === 'running' && !adopted.has(execution.id)) {
+          if (execution.outcome === 'running' && !task.teamProjection && !adopted.has(execution.id)) {
             execution.outcome = 'failed'
             execution.error = 'interrupted by host restart'
             execution.endedAt = now
@@ -1318,6 +1341,7 @@ export class ExecutionService {
    */
   async deliverComments(taskId: string): Promise<DeliverCommentsResult> {
     const task = this.deps.store.get(taskId)
+    if (task?.teamProjection) return { ok: false, error: 'team_projection_restricted' }
     if (task === undefined || task.trashedAt !== undefined) return { ok: false, error: `no task ${taskId}` }
     if (task.status !== 'in_review') return { ok: false, error: `comment wake requires in_review (current ${task.status})` }
     const pending = task.comments
@@ -1413,6 +1437,12 @@ export class ExecutionService {
    * @param degradeNote - why a worktree task degraded to the main directory.
    */
   private pluginFraming(task: TaskRecord, periodicCompletion: PeriodicCompletion | undefined, prepared?: PreparedMirror, degradeNote?: string): string {
+    if (task.teamProjection) {
+      return `【团队任务】${task.title}（本机任务 ID: ${task.id}）\n`
+        + '请提交可共享的结构化执行报告，并使用任务评论和验收清单记录进度。宿主会在本轮执行结束后向团队看板回传结算。\n'
+        + '报告、评论和清单证据请使用项目相对路径，避免包含本机绝对路径或凭据。'
+        + this.checklistFraming(task) + this.isolationFraming(prepared, degradeNote)
+    }
     let text = `【任务看板】${task.title}（ID: ${task.id}）\n`
       + `本会话由任务看板执行服务启动，任务已置为进行中——无需认领；「已完成」仅限用户在界面操作（代码已限制，移了会被拒）。\n`
       + `完成后按序交接：\n`

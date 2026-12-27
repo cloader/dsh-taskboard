@@ -52,6 +52,26 @@ async function setup(deps: { modelProviders?: () => string[] | undefined; ready?
 }
 
 describe('taskboard tool outputs', () => {
+  it('omits a team projection from the claim queue but accepts its session report', async () => {
+    const { tool, exec, store } = await setup()
+    const result = await tool('taskboard_create').execute({ title: 'Team', workspaceId: 'ws-a', urgency: 'normal' }, exec) as { task: { id: string } }
+    const { id } = result.task
+    await store.mutate('task-updated', ledger => {
+      const task = ledger.tasks.find(t => t.id === id)!
+      task.teamProjection = true
+      return [task]
+    })
+    expect(await tool('taskboard_list').execute({ status: 'todo' }, exec)).toMatchObject({ tasks: [] })
+    await expect(tool('taskboard_move').execute({ id, ifVersion: 1, status: 'in_progress' }, exec)).rejects.toThrow('team_projection_restricted')
+    await store.mutate('execution-recorded', ledger => {
+      const task = ledger.tasks.find(t => t.id === id)!
+      task.executions.push({ id: 'execution-1', trigger: 'manual', sessionId: exec.agent.id, outcome: 'running' })
+      return [task]
+    })
+    await tool('taskboard_execution_report').execute({ summary: 'Verified' }, exec)
+    expect(store.get(id)?.executions[0]?.report?.summary).toBe('Verified')
+  })
+
   it('skips dependency checks and hides derived status when disabled', async () => {
     const { tool, exec, store } = await setup()
     await store.mutate('settings-updated', ledger => { ledger.settings = { dependenciesEnabled: true }; return [] })
