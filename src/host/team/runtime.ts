@@ -102,12 +102,18 @@ export class TeamRuntime {
     this.cache = state; this.error = undefined
     return state
   }
+  private hasRunningLocalJob(): boolean {
+    return this.config.jobs.some(j => this.store.get(j.localId)?.executions.some(e => e.outcome === 'running'))
+  }
   private async configure(body: Record<string, unknown>): Promise<void> {
     const mode = body.mode
     if (mode !== 'local' && mode !== 'server' && mode !== 'client') throw new TeamError(400, 'Invalid team mode')
     const next = structuredClone(this.config)
     const pending = next.jobs.some(isPending)
-    if (pending && (mode !== 'client' || (body.url !== undefined && checkUrl(body.url) !== next.url))) throw new TeamError(409, 'Pending team executions must synchronize before changing identity or mode')
+    await this.store.syncFromDisk()
+    const active = this.hasRunningLocalJob()
+    if (active && mode !== 'client') throw new TeamError(409, 'Stop local running tasks before changing mode')
+    if ((pending || active) && (mode !== 'client' || (body.url !== undefined && checkUrl(body.url) !== next.url))) throw new TeamError(409, 'Pending team executions must synchronize before changing identity or mode')
     next.mode = mode
     if (mode === 'client') {
       const url = checkUrl(body.url ?? next.url)
@@ -118,7 +124,7 @@ export class TeamRuntime {
       const state = await remote<TeamState>(url, token, 'state', { deviceId: next.deviceId })
       if (!state.serverId || !state.memberId || !Array.isArray(state.cards)) throw new TeamError(502, 'Invalid team state')
       if (next.serverId !== state.serverId || next.memberId !== state.memberId) {
-        if (pending) throw new TeamError(409, 'Pending jobs require the same server/member identity')
+        if (pending || active) throw new TeamError(409, 'Pending jobs require the same server/member identity')
         next.jobs = []; next.mappings = {}
       }
       next.url = url; next.token = token; next.serverId = state.serverId; next.memberId = state.memberId
@@ -273,12 +279,16 @@ export class TeamRuntime {
       const state = await this.refresh()
       await this.store.syncFromDisk()
       await this.reconcile(state)
+      // Auto dispatch is deliberately single-slot per member. Manual runs
+      // are still explicit. Don't start a wave of agents on reconnect.
+      if (this.hasRunningLocalJob() || state.cards.some(c => c.assignee === state.memberId && c.status === 'in_progress' && (c.dispatch === 'starting' || c.dispatch === 'running'))) return
       for (const card of state.cards) {
         const mapping = Object.hasOwn(this.config.mappings, card.project) ? this.config.mappings[card.project] : undefined
         // Auto-run only preauthorized assigned first deliveries, never race to
         // claim shared/unassigned tasks or retry failed/rejected work silently.
         if (card.status !== 'todo' || card.assignee !== state.memberId || card.result || card.previousResults.length || !mapping?.auto || !this.workspaces.get(mapping.workspaceId)) continue
         try { await this.claimAndRun(card.id, card.version, mapping.workspaceId) } catch { /* explicit retry via UI */ }
+        break // at most one auto dispatch attempt per tick
       }
     } catch (err) {
       if (err instanceof TeamError && [401, 403].includes(err.status)) this.cache = undefined
@@ -301,7 +311,7 @@ export class TeamRuntime {
       if (action === 'detach') {
         if (this.config.mode !== 'client' || body.confirm !== true) throw new TeamError(400, 'Explicit client detach confirmation required')
         await this.store.syncFromDisk()
-        if (this.config.jobs.some(j => isPending(j) && this.store.get(j.localId)?.executions.some(e => e.outcome === 'running'))) throw new TeamError(409, 'Stop local running tasks before detaching')
+        if (this.hasRunningLocalJob()) throw new TeamError(409, 'Stop local running tasks before detaching')
         const next = structuredClone(this.config)
         for (const job of next.jobs.filter(isPending)) { job.phase = 'stale'; job.error = 'Locally detached by owner; unsent result retained' }
         next.mode = 'local'; await this.save(next); this.cache = undefined; this.error = undefined

@@ -25,7 +25,7 @@ const states={}
 const listen=async server=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));return server.address().port}
 const read=async req=>{const chunks=[];for await(const b of req)chunks.push(b);return Buffer.concat(chunks)}
 const endpoint=server=> 'http://127.0.0.1:'+server.address().port
-let sequence=0
+let sequence=0, heldTitle='', holdEntered=false
 function mock(name,ws){
   let requests=0, bashCalls=0, reportCalls=0
   const server=createServer(async(req,res)=>{
@@ -35,6 +35,10 @@ function mock(name,ws){
       requests++
       const tools=body.tools??[], messages=body.messages??[], json=JSON.stringify(messages)
       const title=json.match(/TEAM_[A-Z0-9_]+/)?.[0]
+      if (name==='A' && title && heldTitle===title) {
+        holdEntered=true; const until=Date.now()+30000
+        while(heldTitle===title && Date.now()<until) await sleep(100)
+      }
       const tId=json.match(/t-team-[a-f0-9]{32}/)?.[0]
       const toolUses=messages.flatMap(m=>Array.isArray(m.content)?m.content.filter(c=>c.type==='tool_use'):[])
       const bash=tools.find(t=>t.name==='bash'), report=tools.find(t=>t.name==='taskboard_execution_report')
@@ -282,14 +286,35 @@ try{
   assert.equal((await getCard(L,unassigned.id)).status,'todo')
   assert.deepEqual(B.model.stats(),bBeforeAuto)
   await L.team('accept',{id:assigned.id,ifVersion:automatic.version})
+  const autoHeld=await create(L,'TEAM_AUTO_HELD','public',{assignee:ia.id,backlog:true})
+  const autoSecond=await create(L,'TEAM_AUTO_SECOND','public',{assignee:ia.id,backlog:true})
+  heldTitle='TEAM_AUTO_HELD';holdEntered=false
+  await L.team('publish',{id:autoHeld.id,ifVersion:autoHeld.version})
+  await waitFor(()=>holdEntered,'first automatically assigned model is held')
+  await L.team('publish',{id:autoSecond.id,ifVersion:autoSecond.version})
+  await sleep(3500)
+  assert.equal((await getCard(L,autoSecond.id)).status,'todo')
+  const activeHeld=await getCard(L,autoHeld.id)
+  await L.team('cancel',{id:activeHeld.id,ifVersion:activeHeld.version})
+  await waitFor(async()=> (await A.get('/team')).jobs.find(j=>j.cardId===autoHeld.id && j.phase==='stale'),'canceled grant stale while local model runs')
+  assert.equal((await A.team('detach',{confirm:true},true)).status,409)
+  assert.equal((await A.team('config',{mode:'local'},true)).status,409)
+  assert.equal((await getCard(L,autoSecond.id)).status,'todo')
+  heldTitle=''
+  const settledSecond=await review(L,autoSecond.id);reportCheck(settledSecond,'A')
+  assert.equal((await getCard(L,autoHeld.id)).status,'canceled')
+  assert.equal((await getCard(L,autoHeld.id)).result,undefined)
+  await L.team('accept',{id:autoSecond.id,ifVersion:settledSecond.version})
+  pass('single-slot auto dispatch queues second task; canceled grant cannot detach while its local Agent still runs')
   await A.team('unmap',{project:'sample'})
   assert.equal((await A.get('/team')).mappings.sample,undefined)
   pass('authorized auto mapping executes public Leader assignment, never unassigned public cards')
   if (process.env.TEAM_GUI_CHROMIUM) {
     const {default: puppeteer}=await import('puppeteer-core')
     const browser=await puppeteer.launch({executablePath:process.env.TEAM_GUI_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
+    let page
     try {
-      const page=await browser.newPage()
+      page=await browser.newPage()
       await page.setViewport({width:1440,height:900})
       const errors=[]; page.on('pageerror',err=>errors.push(String(err)))
       for(const cookie of L.cookie.split('; ')){const eq=cookie.indexOf('=');await browser.setCookie({name:cookie.slice(0,eq),value:cookie.slice(eq+1),domain:'127.0.0.1',path:'/'})}
@@ -313,13 +338,34 @@ try{
       const titleInput=await page.$('input[placeholder="Task title"], input[placeholder="任务标题"]')
       const projectInput=await page.$('input[placeholder^="Project key"], input[placeholder^="项目标识"]')
       assert.ok(titleInput&&projectInput)
-      await titleInput.type('TEAM_GUI_TASK')
-      await projectInput.type('sample')
+      // Native input setter + bubbling input event exercises React state
+      // without depending on the stock DSH first-run overlay intercepting focus.
+      const fill=async(handle,value)=>handle.evaluate((e,v)=>{
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v)
+        e.dispatchEvent(new Event('input',{bubbles:true}))
+      },value)
+      await fill(titleInput,'TEAM_GUI_TASK')
+      await fill(projectInput,'sample')
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dsh-atb-team button')).some(b=>/^Create team task$|^创建团队任务$/.test(b.textContent?.trim()||'')&&!b.disabled))
       await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team button')).find(b=>/^Create team task$|^创建团队任务$/.test(b.textContent?.trim()||''))?.click())
       await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dsh-atb-team-card strong')).some(e=>e.textContent==='TEAM_GUI_TASK'),{timeout:15000})
       assert.ok((await snapshot(L)).cards.some(c=>c.title==='TEAM_GUI_TASK'))
+      // Search and edit through the actual rendered plugin, not a mocked UI.
+      const searchInput=await page.$('input[placeholder="Search title, project or member"], input[placeholder="搜索标题、项目或成员"]')
+      assert.ok(searchInput);await fill(searchInput,'TEAM_GUI_TASK')
+      await page.waitForFunction(()=>document.querySelectorAll('.dsh-atb-team-card').length===1)
+      await page.evaluate(()=>document.querySelector('.dsh-atb-team-card')?.click())
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team button')).find(b=>/^Edit task$|^编辑任务$/.test(b.textContent?.trim()||''))?.click())
+      const editTitle=await page.waitForSelector('.dsh-atb-team-config .dsh-atb-team-config input[placeholder="Task title"], .dsh-atb-team-config .dsh-atb-team-config input[placeholder="任务标题"]')
+      await fill(editTitle,'TEAM_GUI_TASK_EDITED')
+      await page.evaluate(()=>Array.from(document.querySelectorAll('.dsh-atb-team button')).find(b=>/^Save changes$|^保存修改$/.test(b.textContent?.trim()||''))?.click())
+      await waitFor(async()=> (await snapshot(L)).cards.some(c=>c.title==='TEAM_GUI_TASK_EDITED'),'GUI edit saved on real leader')
       assert.deepEqual(errors,[])
-      pass('real DSH browser sidebar, team panel, report detail and GUI-created card with no page errors')
+      pass('real DSH browser sidebar, team panel, report detail, search, GUI create and versioned edit with no page errors')
+    } catch(e) {
+      console.error('GUI_TEST_FAILURE',String(e))
+      if(page) await page.screenshot({path:join(root,'team-gui-failure.png')}).catch(()=>{})
+      throw e
     } finally { await browser.close() }
   }
   const normal=await L.post('/tasks',{title:'Local ordinary card',workspaceId:L.workspaceId,urgency:'normal',isolation:'none'})
@@ -333,6 +379,7 @@ try{
   await writeFile(join(root,'results.json'),JSON.stringify(result,null,2))
   console.log('TEAM_REAL_DSH_PASS',result.steps.length)
 }finally{
+  heldTitle=''
   for(const host of Object.values(states))await stop(host).catch(console.error)
   for(const s of [...providers,...proxies]){s.closeAllConnections();await new Promise(r=>s.close(r))}
 }

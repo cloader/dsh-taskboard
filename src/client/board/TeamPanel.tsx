@@ -103,6 +103,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
     })
   }
   const job = view?.jobs.find(j => j.cardId === card?.id && j.attempt === card?.attempt)
+  const displayJob = job ?? view?.jobs.filter(j => j.cardId === card?.id).at(-1)
   const leader = view?.mode === 'server'
   const member = view?.mode === 'client'
   return <div className="dsh-atb-modal-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
@@ -202,7 +203,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
               {view?.mappings[card.project] && <button className={button} disabled={busy} onClick={() => void act('unmap', {project:card.project}, () => setAuto(false))}>{t('team.unmap')}</button>}
               {card.lane === 'public' && card.status === 'in_progress' && card.dispatch === 'claimed' && card.assignee === state?.memberId && !card.previousResults.length && (!job || job.phase === 'prepared') && <button className={button} disabled={busy || !view?.connected} onClick={() => { if (window.confirm(t('team.releaseConfirm'))) taskAction('release') }}>{t('team.release')}</button>}
               {((card.status === 'todo' && (!card.assignee || card.assignee === state?.memberId)) || (card.status === 'in_progress' && card.assignee === state?.memberId && (!job || job.phase === 'prepared'))) && <button className={button} data-primary="true" disabled={busy || !workspace || !view?.connected} onClick={() => { if (window.confirm(t('team.runConfirm'))) taskAction('run', { workspaceId: workspace }) }}>{t('team.run')}</button>}
-              {job && <small>{t('team.localExecution')}: {job.phase} {job.error ?? ''}</small>}
+              {displayJob && <small>{t('team.localExecution')}: {displayJob.phase} {displayJob.error ?? ''}</small>}
             </>}
             {card.comments.map(c => <div className="dsh-atb-team-text" key={c.author + c.id}><strong>{c.author === 'Leader' ? 'Leader' : memberName(c.author)}: </strong>{c.text}</div>)}
             <textarea placeholder={t('team.comment')} value={comment} onChange={e => setComment(e.target.value)}/>
