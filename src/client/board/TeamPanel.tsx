@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { TeamCard, TeamLocalState, TeamMode } from '../../shared/team.ts'
 import { useT } from '../i18n/runtime.ts'
+import { TeamDelivery, TeamGitFacts } from './TeamDelivery.tsx'
 
 async function request<T>(action?: string, body?: unknown): Promise<T> {
   const response = await fetch('/dsh-taskboard/team' + (action ? '/' + action : ''), {
@@ -195,7 +196,8 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
               <strong>{t('team.report')} · {card.result.outcome}</strong>
               {card.result.report ? <><p>{card.result.report.summary}</p>{(['changedFiles','checks','artifacts'] as const).map(k => <div key={k}><b>{t(`team.${k}`)}</b><ul>{card.result!.report![k].map((v,i) => <li key={i}>{v}</li>)}</ul></div>)}<p>{card.result.report.risk}</p></> : <p>{t('team.noReport')}</p>}
             </div>}
-            {!!card.previousResults.length && <details><summary>{t('team.history')} ({card.previousResults.length})</summary>{card.previousResults.map(r => <p key={r.executionId}>{r.outcome}: {r.report?.summary ?? t('team.noReport')}</p>)}</details>}
+            {card.result && <TeamDelivery key={card.id + ':' + card.attempt + ':' + card.result.executionId} card={card} leader={leader} own={member && card.assignee === state?.memberId} connected={view?.connected === true}/>}
+            {!!card.previousResults.length && <details><summary>{t('team.history')} ({card.previousResults.length})</summary>{card.previousResults.map(r => <div key={r.executionId}><p>{r.outcome}: {r.report?.summary ?? t('team.noReport')}</p>{r.gitEvidence && (leader || card.assignee === state?.memberId) && <TeamGitFacts evidence={r.gitEvidence}/>}</div>)}</details>}
             {leader && <div className="dsh-atb-team-row">
               {editable(card) && <button className={button} disabled={busy} onClick={() => setEdit({ id: card.id, version: card.version, title: card.title, project: card.project, description: card.description, prompt: card.prompt, checklist: card.checklist.join('\n') })}>{t('team.edit')}</button>}
               {card.status === 'backlog' && <button className={button} disabled={busy} onClick={() => taskAction('publish')}>{t('team.publish')}</button>}

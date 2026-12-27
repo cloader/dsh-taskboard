@@ -10,6 +10,7 @@ import { humanWaiting } from '../../shared/human-wait.ts'
 import { atomicJson, readJson } from './persistence.ts'
 import { startTeamServer, TeamAuthority, TeamError } from './server.ts'
 import { applyTeamSync, TEAM_SYNC_VERSION, type TeamSyncSnapshot } from './sync.ts'
+import { collectTeamGitEvidence, previewTeamDelivery, normalizeDeliveryLinks } from './delivery.ts'
 
 type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[] } }
 type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[] }
@@ -357,8 +358,10 @@ export class TeamRuntime {
         if (!job.payload && execution && execution.outcome !== 'running') {
           // Only the explicitly shared structured report and check flags; never local
           // session IDs, raw conversation/comments, absolute worktree paths or credentials.
+          const gitEvidence = await collectTeamGitEvidence(execution)
           const payload: Job['payload'] = { executionId: execution.id, outcome: execution.outcome === 'succeeded' && task?.status === 'todo' ? 'failed' : execution.outcome,
             ...(execution.report ? { report: execution.report } : {}),
+            ...(gitEvidence ? {gitEvidence} : {}),
             checklist: card.checklist.map((text, i) => task?.checklist?.[i]?.text === text && task.checklist[i]?.checked === true) }
           await this.patchJob(job.attempt, { phase: 'dispatched', payload })
           job.payload = payload
@@ -426,6 +429,31 @@ export class TeamRuntime {
         return this.authority.admin(action, body)
       }
       if (this.config.mode !== 'client') throw new TeamError(409, 'Team mode is off')
+      if (action === 'delivery-preview' || action === 'delivery-share') {
+        const state = await this.refresh()
+        const card = state.cards.find(c => c.id === body.id)
+        if (!card || card.assignee !== state.memberId || card.status !== 'in_review' || card.attempt !== body.attempt ||
+            !card.result || card.result.executionId !== body.executionId || card.version !== body.ifVersion)
+          throw new TeamError(409, 'Delivery no longer current; refresh')
+        const job = this.config.jobs.find(j => j.cardId === card.id && j.serverId === state.serverId && j.attempt === card.attempt)
+        const task = job && this.store.get(job.localId)
+        const execution = task?.teamLink?.serverId === state.serverId && task.teamLink.cardId === card.id &&
+          task.teamLink.attempt === card.attempt && task.teamLink.executionId === card.result.executionId
+          ? task.executions.find(e => e.id === card.result!.executionId && e.outcome !== 'running') : undefined
+        if (!execution) throw new TeamError(409, 'Local execution unavailable')
+        if (action === 'delivery-preview') return previewTeamDelivery(execution, card.result.gitEvidence)
+        if (body.confirm !== true) throw new TeamError(400, 'Explicit delivery sharing required')
+        let links: string[]
+        try { links = normalizeDeliveryLinks(body.links) } catch { throw new TeamError(400, 'Invalid HTTPS Git/PR link') }
+        let patch: string | undefined
+        if (body.includePatch === true) {
+          const preview = await previewTeamDelivery(execution, card.result.gitEvidence)
+          if (!preview.patch || preview.digest !== body.digest) throw new TeamError(409, 'Patch preview changed or unavailable; review again')
+          patch = preview.patch
+        }
+        return this.call('delivery-share', {id: card.id, attempt: card.attempt, executionId: card.result.executionId, ifVersion: card.version,
+          confirm: true, links, ...(patch ? {patch} : {})})
+      }
       if (action === 'mapping') {
         if (typeof body.project !== 'string' || !body.project.trim() || body.project.length > 200 || typeof body.workspaceId !== 'string' || !this.workspaces.get(body.workspaceId)) throw new TeamError(400, 'Invalid project mapping')
         await this.save({ ...this.config, mappings: { ...this.config.mappings, [body.project]: { workspaceId: body.workspaceId, auto: body.auto === true } } })

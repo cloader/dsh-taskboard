@@ -4,10 +4,34 @@ export type TeamMode = 'local' | 'server' | 'client'
 export type TeamStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
 export interface TeamMember { id: string; name: string; revoked: boolean; lastSeenAt?: number }
 export interface TeamComment { id: string; author: string; text: string; at: number }
+/** Host-observed commit metadata, never worktree paths or commit subjects. */
+export interface TeamGitRepository {
+  repo: string
+  branch: string
+  baseCommit: string
+  headCommit: string
+  commits: string[]
+  changedPaths: string[]
+  dirtyPaths: string[]
+  truncated: boolean
+}
+export interface TeamGitEvidence { repositories: TeamGitRepository[] }
+export interface TeamDeliveryShare {
+  executionId: string
+  links: string[]
+  patch?: string
+  sharedAt: number
+}
+export interface TeamDeliveryPreview {
+  patch?: string
+  digest: string
+  omitted: boolean
+}
 export interface TeamResult {
   executionId: string
   outcome: 'succeeded' | 'failed' | 'cancelled'
   report?: ExecutionReport
+  gitEvidence?: TeamGitEvidence
   checklist: Array<{ text: string; checked: boolean }>
 }
 export interface TeamCard {
