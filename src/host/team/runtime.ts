@@ -6,7 +6,7 @@ import { checklistFromTexts, defaultIsolationOf, newCommentId, type TaskRecord }
 import type { TaskStore } from '../store.ts'
 import type { ExecutionService } from '../execution.ts'
 import type { WorkspaceFace } from '../tools.ts'
-import { humanWaiting } from '../../shared/human-wait.ts'
+import { LIVE_COMMENT_BATCH, teamChecklist, teamLiveUpdate } from './live.ts'
 import { atomicJson, readJson } from './persistence.ts'
 import { startTeamServer, closeTeamServer, TeamAuthority, TeamError } from './server.ts'
 import { applyTeamSync, TEAM_SYNC_VERSION, type TeamSyncSnapshot } from './sync.ts'
@@ -14,7 +14,7 @@ import { collectTeamGitEvidence, previewTeamDelivery, normalizeDeliveryLinks } f
 import { TeamEventClient, sameEventTarget, type TeamEventTarget, type TeamEventNotice } from './event-client.ts'
 import { TeamOfflineSnapshot, type TeamOfflineIdentity } from './offline.ts'
 
-type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[] } }
+type Job = TeamLocalState['jobs'][number] & { serverId: string; workspaceId: string; payload?: Omit<TeamResult, 'checklist'> & { checklist: boolean[]; checklistNotes?: (string | null)[] } }
 type Config = { schema: 1; deviceId: string; mode: TeamMode; port: number; listener?: TeamListenerConfig; url?: string; token?: string; serverId?: string; memberId?: string; mappings: Record<string, TeamMapping>; jobs: Job[]; offlineSnapshotBlocked?: true }
 const initial = (): Config => ({ schema: 1, deviceId: randomUUID(), mode: 'local', port: 18680, mappings: {}, jobs: [] })
 const hash = (x: string) => createHash('sha256').update(x).digest('hex')
@@ -67,6 +67,9 @@ export class TeamRuntime {
   private disposed = false
   private polling = false
   private wakePending = false
+  // A legacy peer may not yet understand /live. Re-probe after a minute or
+  // explicit reconfiguration; do not flood it with unsupported calls.
+  private liveRetryAt = 0
   private readonly leaderListeners = new Set<(enabled: boolean) => void>()
   private ready: Promise<void>
   constructor(directory: string, private store: TaskStore, private execution: ExecutionService, private workspaces: WorkspaceFace, ready: Promise<unknown>) {
@@ -246,6 +249,7 @@ export class TeamRuntime {
     return this.config.jobs.some(j => this.store.get(j.localId)?.executions.some(e => e.outcome === 'running'))
   }
   private async configure(body: Record<string, unknown>): Promise<void> {
+    this.liveRetryAt = 0
     const mode = body.mode
     if (mode !== 'local' && mode !== 'server' && mode !== 'client') throw new TeamError(400, 'Invalid team mode')
     const next = structuredClone(this.config)
@@ -347,6 +351,7 @@ export class TeamRuntime {
         if (old.executions.some(e => e.outcome === 'running')) throw new TeamError(409, 'Previous local execution is still running')
         old.teamLink = { serverId: job!.serverId, cardId: card.id, attempt }
         old.status = 'todo'; delete old.claimedBy; delete old.claimedAt
+        old.blocked = false; delete old.waitingForHuman; delete old.waitingReason
         old.title = card.title; old.description = card.description; old.prompt = card.prompt
         old.checklist = checklistFromTexts(card.checklist)
         old.permission = 'workspace-write'
@@ -397,6 +402,46 @@ export class TeamRuntime {
     const grant = await this.call<TeamCard>('claim', { id, ifVersion: version })
     return this.start(grant, workspaceId)
   }
+  /** Attempt-scoped replay from the durable mirror ledger. A transient failure
+   * aborts reconciliation before the cursor advances; an unsupported peer or
+   * rejected live payload cannot starve final report/other cards. */
+  private async syncLive(card: TeamCard, job: Job, task: TaskRecord, execution: TaskRecord['executions'][number], memberId: string): Promise<boolean> {
+    const update = teamLiveUpdate(task, execution, card, memberId)
+    const running = execution.outcome === 'running'
+    // Settled local executions only need to flush remaining explicit comments;
+    // the final report, not this provisional snapshot, owns final check flags.
+    if (!execution.sessionId) return false
+    if (!running && !update.pending) {
+      if (job.liveError && !update.needsLive && card.progress?.localVersion !== undefined) await this.patchJob(job.attempt, { liveError: undefined })
+      return false
+    }
+    if (update.needsLive && Date.now() >= this.liveRetryAt) {
+      try {
+        await this.call('live', update.body)
+        if (job.liveError) await this.patchJob(job.attempt, { liveError: undefined })
+        // At most one bounded batch per tick. Re-read the authoritative card
+        // next tick before sending the remainder or committing a final report.
+        return update.pending > LIVE_COMMENT_BATCH
+      } catch (err) {
+        if (!(err instanceof TeamError) || ![400,404,409,413,422].includes(err.status)) throw err
+        // Only an unknown-operation response proves a legacy endpoint.
+        // A disappeared card/visibility change is a per-card failure.
+        if (err.status === 404 && /^(unknown|unknown team operation)$/i.test(err.message)) this.liveRetryAt = Date.now() + 60_000
+        const error = err.status === 404 ? 'Peer does not support live updates, or grant ended; local comments retained' : err.message.slice(0, 200)
+        if (job.liveError !== error) await this.patchJob(job.attempt, { liveError: error })
+      }
+    } else if (update.needsLive && !job.liveError) {
+      await this.patchJob(job.attempt, { liveError: 'Peer does not support live updates; local comments retained' })
+    } else if (!update.needsLive && job.liveError && update.pending === 0 && card.progress?.localVersion !== undefined) {
+      await this.patchJob(job.attempt, { liveError: undefined })
+    }
+    // Compatibility: existing peers still get the original two flags.
+    if (running && (card.dispatch !== 'running' || card.progress?.blocked !== update.flags.blocked
+      || card.progress?.waitingForHuman !== update.flags.waitingForHuman)) {
+      await this.call('progress', { id: job.cardId, attempt: job.attempt, ...update.flags })
+    }
+    return false
+  }
   private async reconcile(state: TeamState): Promise<void> {
     for (const card of state.cards.filter(c => c.status === 'done' && c.assignee === state.memberId)) {
       const mirror = this.store.get(localId(state.serverId, card.id))
@@ -411,29 +456,31 @@ export class TeamRuntime {
     for (const job of [...this.config.jobs].filter(isPending)) {
       try {
         const card = state.cards.find(c => c.id === job.cardId)
-        if (!card || card.attempt !== job.attempt || card.assignee !== state.memberId) {
+        if (!card || job.serverId !== state.serverId || card.attempt !== job.attempt || card.assignee !== state.memberId) {
           await this.patchJob(job.attempt, { phase: 'stale', error: 'Grant ended or was reassigned; local work retained' }); continue
         }
         const task = this.store.get(job.localId)
-        const execution = task?.teamLink?.attempt === job.attempt && task.teamLink.executionId
+        const execution = task?.teamLink?.serverId === job.serverId && task.teamLink.cardId === job.cardId && task.teamLink.attempt === job.attempt && task.teamLink.executionId
           ? task.executions.find(e => e.id === task.teamLink!.executionId) : undefined
         if (!execution && !job.payload) continue // prepared grant: explicit click to continue
         // Upgrade safety: a preview client may have dispatched before the begin fence existed.
         if (card.status === 'in_progress' && card.dispatch === 'claimed') await this.call('begin', { id: job.cardId, attempt: job.attempt })
+        if (!job.payload && execution && task && card.status === 'in_progress' && await this.syncLive(card, job, task, execution, state.memberId!)) continue
         if (!job.payload && execution?.outcome === 'running') {
           if (job.phase === 'prepared') await this.patchJob(job.attempt, { phase: 'dispatched' })
-          const progress = { blocked: task?.blocked === true, waitingForHuman: task ? humanWaiting(task).needs : false }
-          if (execution.sessionId && (card.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(card.progress))) await this.call('progress', { id: job.cardId, attempt: job.attempt, ...progress })
           continue
         }
         if (!job.payload && execution && execution.outcome !== 'running') {
-          // Only the explicitly shared structured report and check flags; never local
-          // session IDs, raw conversation/comments, absolute worktree paths or credentials.
+          // Shared structured report + canonical check flags and explicit
+          // evidence. No session IDs, raw conversation or host/system comments.
           const gitEvidence = await collectTeamGitEvidence(execution)
+          const items = teamChecklist(task!, execution, card)
+          const notes = items.map(item => item.note ?? null)
           const payload: Job['payload'] = { executionId: execution.id, outcome: execution.outcome === 'succeeded' && task?.status === 'todo' ? 'failed' : execution.outcome,
             ...(execution.report ? { report: execution.report } : {}),
             ...(gitEvidence ? {gitEvidence} : {}),
-            checklist: card.checklist.map((text, i) => task?.checklist?.[i]?.text === text && task.checklist[i]?.checked === true) }
+            checklist: items.map(item => item.checked),
+            ...(notes.some(note => note !== null) ? { checklistNotes: notes } : {}) }
           await this.patchJob(job.attempt, { phase: 'dispatched', payload })
           job.payload = payload
         }
@@ -477,7 +524,7 @@ export class TeamRuntime {
       connected: this.config.mode === 'server' ? this.server?.listening === true : this.config.mode === 'client' && this.cache !== undefined && this.error === undefined,
       error: this.error, state: this.cache, cachedAt: this.cachedAt, eventsConnected: this.config.mode === 'client' && this.events.connected, mappings: this.config.mappings,
       workspaces: this.workspaces.list().map(({ id, title }) => ({ id, title })),
-      jobs: this.config.jobs.map(({ cardId, attempt, localId, phase, error }) => ({ cardId, attempt, localId, phase, error })) }
+      jobs: this.config.jobs.map(({ cardId, attempt, localId, phase, error, liveError }) => ({ cardId, attempt, localId, phase, error, liveError })) }
   }
   request(action: string, body: Record<string, unknown> = {}): Promise<unknown> {
     return this.serial(async () => {

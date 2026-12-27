@@ -4,7 +4,17 @@ import type { TeamAttachment } from './team-assets.ts'
 export type TeamMode = 'local' | 'server' | 'client'
 export type TeamStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
 export interface TeamMember { id: string; name: string; revoked: boolean; lastSeenAt?: number }
-export interface TeamComment { id: string; author: string; text: string; at: number }
+export interface TeamComment { id: string; author: string; text: string; at: number; source?: 'agent'; attempt?: string }
+export interface TeamChecklistItem { text: string; checked: boolean; note?: string }
+export interface TeamProgress {
+  blocked: boolean
+  waitingForHuman: boolean
+  waitingReason?: string
+  /** Latest explicit DoD snapshot from this grant; final result supersedes it. */
+  checklist?: TeamChecklistItem[]
+  /** Monotonic local task revision, reset with the grant. */
+  localVersion?: number
+ }
 /** Host-observed commit metadata, never worktree paths or commit subjects. */
 export interface TeamGitRepository {
   repo: string
@@ -33,7 +43,7 @@ export interface TeamResult {
   outcome: 'succeeded' | 'failed' | 'cancelled'
   report?: ExecutionReport
   gitEvidence?: TeamGitEvidence
-  checklist: Array<{ text: string; checked: boolean }>
+  checklist: TeamChecklistItem[]
 }
 export interface TeamCard {
   id: string
@@ -57,7 +67,7 @@ export interface TeamCard {
   comments: TeamComment[]
   /** Attachment metadata only; content is fetched through an authorized explicit action. */
   attachments?: TeamAttachment[]
-  progress?: { blocked: boolean; waitingForHuman: boolean }
+  progress?: TeamProgress
   createdAt: number
   updatedAt: number
 }
@@ -85,5 +95,5 @@ export interface TeamLocalState {
   state?: TeamState
   mappings: Record<string, TeamMapping>
   workspaces: Array<{ id: string; title: string }>
-  jobs: Array<{ cardId: string; attempt: string; localId: string; phase: 'prepared' | 'dispatched' | 'synced' | 'stale'; error?: string }>
+  jobs: Array<{ cardId: string; attempt: string; localId: string; phase: 'prepared' | 'dispatched' | 'synced' | 'stale'; error?: string; liveError?: string }>
 }

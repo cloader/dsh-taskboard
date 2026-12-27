@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { closeTeamListener, makeTeamListener, validateTeamListener, type TeamListenerServer } from './listener.ts'
 import { normalizeExecutionReport, normalizeTitle, normalizePrompt, checklistFromTexts, normalizeBody } from '../../shared/protocol.ts'
-import type { TeamCard, TeamDeliveryShare, TeamMember, TeamResult, TeamState, TeamTlsFiles } from '../../shared/team.ts'
+import type { TeamCard, TeamComment, TeamProgress, TeamDeliveryShare, TeamMember, TeamResult, TeamState, TeamTlsFiles } from '../../shared/team.ts'
 import { editJson, readJson } from './persistence.ts'
 import { TeamSyncCursors, TEAM_SYNC_VERSION } from './sync.ts'
 import { normalizeGitEvidence, normalizeDeliveryLinks, normalizeSharedPatch } from './delivery.ts'
@@ -90,8 +90,65 @@ function normalizeResult(body: Record<string, unknown>, c: TeamCard): TeamResult
   let gitEvidence
   try { if (body.gitEvidence !== undefined) gitEvidence = normalizeGitEvidence(body.gitEvidence) }
   catch { return reject(400, 'Invalid Git evidence') }
+  const notes = body.checklistNotes
+  if (notes !== undefined && (!Array.isArray(notes) || notes.length !== c.checklist.length)) return reject(400, 'Invalid checklist notes')
   return { executionId, outcome, ...(gitEvidence ? {gitEvidence} : {}), ...(body.report === undefined ? {} : { report: normalizeExecutionReport(body.report) }),
-    checklist: c.checklist.map((text, i) => ({ text, checked: checked[i] === true })) }
+    checklist: c.checklist.map((text, i) => {
+      const note = checklistNote(Array.isArray(notes) ? notes[i] : undefined, checked[i] === true)
+      return { text, checked: checked[i] === true, ...(note !== undefined ? { note } : {}) }
+    }) }
+}
+
+function checklistNote(raw: unknown, checked: boolean): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (!checked || typeof raw !== 'string' || !raw.trim() || raw.length > 400) return reject(400, 'Invalid checklist note')
+  return raw.trim()
+}
+
+/** Accept only a complete DoD snapshot of the authoritative checklist.
+ * Text/index alignment is by the fixed server-owned list, never by local
+ * checklist IDs. New fields are absent from legacy progress requests. */
+function liveProgress(c: TeamCard, body: Record<string, unknown>): TeamProgress {
+  if (typeof body.localVersion !== 'number' || !Number.isSafeInteger(body.localVersion) || body.localVersion < 1) return reject(400, 'Invalid local progress version')
+  if (typeof body.blocked !== 'boolean' || typeof body.waitingForHuman !== 'boolean') return reject(400, 'Invalid progress flags')
+  const waitingReason = body.waitingReason
+  if (waitingReason !== undefined && (!body.waitingForHuman || typeof waitingReason !== 'string' || !waitingReason.trim() || waitingReason.length > 500)) return reject(400, 'Invalid human wait reason')
+  if (!Array.isArray(body.checklist) || body.checklist.length !== c.checklist.length) return reject(400, 'Invalid live checklist')
+  const checklist = body.checklist
+  return { blocked: body.blocked, waitingForHuman: body.waitingForHuman,
+    ...(typeof waitingReason === 'string' ? { waitingReason: waitingReason.trim() } : {}),
+    checklist: c.checklist.map((text, i) => {
+      const item = checklist[i] as Record<string, unknown> | null
+      if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.checked !== 'boolean'
+        || Object.keys(item).some(k => k !== 'checked' && k !== 'note')) return reject(400, 'Invalid live checklist item')
+      const note = checklistNote(item.note, item.checked)
+      return { text, checked: item.checked, ...(note !== undefined ? { note } : {}) }
+    }),
+    localVersion: body.localVersion,
+  }
+}
+
+/** Bounded append-only batch; validate the entire operation before mutating.
+ * Prefix and source+attempt distinguish auto-replayed comments from normal
+ * member/Leader comments. Stable IDs are derived locally, never session IDs. */
+function liveComments(c: TeamCard, member: string, value: unknown): TeamComment[] {
+  if (!Array.isArray(value) || value.length > 16) return reject(400, 'Invalid live comment batch (max 16)')
+  const ids = new Set<string>(), novel: TeamComment[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(k => k !== 'requestId' && k !== 'text')) return reject(400, 'Invalid live comment')
+    const id = str(item, 'requestId', 100)
+    if (!/^agent-[a-f0-9]{64}$/.test(id) || ids.has(id)) return reject(400, 'Invalid live comment ID')
+    ids.add(id)
+    const text = normalizeBody(str(item, 'text', 4000))
+    const prior = c.comments.find(x => x.id === id && x.author === member)
+    if (prior) {
+      if (prior.text !== text || prior.source !== 'agent' || prior.attempt !== c.attempt) return reject(409, 'Different live comment already recorded')
+      continue
+    }
+    novel.push({ id, author: member, text, at: Date.now(), source: 'agent', attempt: c.attempt })
+  }
+  if (c.comments.length + novel.length > 500) return reject(400, 'Comment limit reached; explicit local comments retained')
+  return novel
 }
 
 /** Admin commands are only exposed through the existing authenticated local DSH route.
@@ -296,6 +353,7 @@ export class TeamAuthority {
 
   private comment(c: TeamCard, author: string, body: Record<string, unknown>): void {
     const id = str(body, 'requestId', 100)
+    if (/^agent-[a-f0-9]{64}$/.test(id)) return reject(400, 'Reserved live comment ID')
     if (c.comments.some(x => x.id === id && x.author === author)) return
     if (c.comments.length >= 500) reject(400, 'Comment limit reached')
     c.comments.push({ id, author, text: normalizeBody(str(body, 'text', 4000)), at: Date.now() })
@@ -375,6 +433,20 @@ export class TeamAuthority {
         if (c.lane === 'public') c.assignee = undefined
         bump(c); return c
       }
+      if (action === 'live') {
+        // checkAttempt ran above: no new input after cancel/review/reassignment,
+        // or before begin fences the grant. The server owns acceptance.
+        if (c.status !== 'in_progress' || !['starting','running'].includes(c.dispatch ?? '')) return reject(409, 'Execution has not begun or is no longer running')
+        if (Object.keys(body).some(k => !['deviceId','id','attempt','localVersion','blocked','waitingForHuman','waitingReason','checklist','comments'].includes(k))) return reject(400, 'Unexpected live field')
+        const progress = liveProgress(c, body)
+        if (c.progress?.localVersion !== undefined && (progress.localVersion! < c.progress.localVersion
+          || (progress.localVersion === c.progress.localVersion && JSON.stringify(progress) !== JSON.stringify(c.progress)))) return reject(409, 'Stale or conflicting local progress version')
+        const comments = liveComments(c, member, body.comments)
+        if (comments.length || c.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(c.progress)) {
+          c.progress = progress; c.comments.push(...comments); c.dispatch = 'running'; bump(c)
+        }
+        return c
+      }
       if (action === 'report') {
         const result = normalizeResult(body, c)
         if (c.result) {
@@ -389,6 +461,9 @@ export class TeamAuthority {
       }
       if (action === 'progress') {
         if (c.status !== 'in_progress' || !['starting','running'].includes(c.dispatch ?? '')) return reject(409, 'Execution has not begun or is no longer running')
+        // Legacy clients can still update both flags on grants without a live
+        // snapshot; an older request must not overwrite a versioned one.
+        if (c.progress?.localVersion !== undefined) return c
         const progress = { blocked: body.blocked === true, waitingForHuman: body.waitingForHuman === true }
         if (c.dispatch !== 'running' || JSON.stringify(progress) !== JSON.stringify(c.progress)) { c.dispatch = 'running'; c.progress = progress; bump(c) }
         return c
@@ -437,7 +512,7 @@ export async function startTeamServer(authority: TeamAuthority, port: number, ho
   let server: TeamListenerServer
   try { server = await makeTeamListener(config, (req, res) => {
     void (async () => {
-      const match = /^\/v1\/(state|claim|begin|release|report|progress|comment|delivery-share|attachment-upload|attachment-download|export|events)$/.exec(req.url ?? '')
+      const match = /^\/v1\/(state|claim|begin|release|report|progress|live|comment|delivery-share|attachment-upload|attachment-download|export|events)$/.exec(req.url ?? '')
       if (!match) return reject(404, 'Unknown team operation')
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
       if (!token) return reject(401, 'Member credential required')

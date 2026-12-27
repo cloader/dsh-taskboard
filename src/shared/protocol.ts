@@ -805,6 +805,9 @@ export type CommentRecord = {
    * ('sched' / 'host') when no session is involved.
    */
   threadId?: string
+  /** Local-only grant marker for an explicit Agent team-mirror comment.
+   * Never inferred from host/system/reviewer/user comments or imports. */
+  teamShareAttempt?: string
   /**
    * i18n key of a host-generated system message (0.6.4). The GUI localizes it
    * at render time; `body` stays a zh fallback for agent tools / CSV / raw

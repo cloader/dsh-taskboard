@@ -1436,6 +1436,7 @@ export class ExecutionService {
           ? '4. 本任务设为“完成后新建待办”：完成报告和评论后无需改变状态，宿主会保留本卡待验收并新建下一轮待办卡。\n'
           : '4. taskboard_move 将本任务移至待验收 in_review（带 ifVersion）\n'}`
       + `若无法完成：留评论说明原因，将任务移回待办 todo。`
+    if (task.teamLink) text += '\n团队镜像：本轮 taskboard_comment_add 明确提交的进度评论、验收清单勾选/证据、待人工原因会同步至团队；不要包含凭据、私密对话、本机绝对路径或无关数据。最终报告与验收仍由 Leader 管理。'
     text += this.checklistFraming(task)
     text += this.isolationFraming(prepared, degradeNote)
     return text
@@ -1456,6 +1457,7 @@ export class ExecutionService {
       + `3. taskboard_comment_add 留评论说明本轮留言的处理结果\n`
       + `4. taskboard_move 将本任务移至待验收 in_review（带 ifVersion）\n`
       + `若某条留言无法处理：留评论说明原因，任务保持待验收，交回用户决定。`
+    if (task.teamLink) text += '\n团队镜像：本轮 taskboard_comment_add 明确提交的进度评论、验收清单勾选/证据、待人工原因会同步至团队；不要包含凭据、私密对话、本机绝对路径或无关数据。最终报告与验收仍由 Leader 管理。'
     text += this.checklistFraming(task)
     text += this.isolationFraming(prepared, degradeNote)
     return text
@@ -1468,7 +1470,7 @@ export class ExecutionService {
       .map((item, index) => `${item.checked ? '☑' : '☐'} ${index + 1}. ${item.text}${item.note !== undefined ? `（证据: ${item.note}）` : ''}`)
       .join('\n')
     const done = task.checklist.filter(i => i.checked).length
-    return `\n本任务有验收清单（DoD，${done}/${task.checklist.length} 已完成）——按清单干活：\n${items}\n完成一项就用 taskboard_checklist（action=check，附 note 证据）勾选；未完成项会在验收时高亮，全部完成再移待验收。需要补充验收项也可用 action=add 追加。`
+    return `\n本任务有验收清单（DoD，${done}/${task.checklist.length} 已完成）——按清单干活：\n${items}\n完成一项就用 taskboard_checklist（action=check，附 note 证据）勾选；未完成项会在验收时高亮，全部完成再移待验收。${task.teamLink ? '团队验收清单由 Leader 管理，不要追加条目；可通过评论建议。' : '需要补充验收项也可用 action=add 追加。'}`
   }
 
   /** The shared isolation/degrade section of a framing line (issue #51 extraction). */

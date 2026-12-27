@@ -194,8 +194,15 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             <small>{card.project} · {memberName(card.assignee)} · v{card.version}</small>
             <div className="dsh-atb-team-text">{card.description}</div><div className="dsh-atb-team-text">{card.prompt}</div>
             <TeamAttachments key={card.id} card={card} connected={!!view?.connected} canUpload={!!leader || card.assignee === state?.memberId} request={request} memberName={memberName} refresh={refresh}/>
-            {!!card.checklist.length && <ul>{card.checklist.map((c, i) => <li key={i}>{card.result?.checklist[i]?.checked ? '✓ ' : '○ '}{c}</li>)}</ul>}
-            {card.progress?.blocked && <p>{t('team.blocked')}</p>}{card.progress?.waitingForHuman && <p>{t('team.waiting')}</p>}
+            {!!card.checklist.length && <div>
+              {card.status === 'in_progress' && card.progress?.checklist && <small>{t('team.liveChecklist')}</small>}
+              <ul>{card.checklist.map((c, i) => {
+                const item = card.result?.checklist[i] ?? card.progress?.checklist?.[i]
+                return <li key={i}>{item?.text === c && item.checked ? '✓ ' : '○ '}{c}
+                  {item?.text === c && item.checked && item.note && <div><small>{t('team.checkEvidence')}: {item.note}</small></div>}</li>
+              })}</ul>
+            </div>}
+            {card.progress?.blocked && <p>{t('team.blocked')}</p>}{card.progress?.waitingForHuman && <p>{t('team.waiting')}{card.progress.waitingReason && <>: {card.progress.waitingReason}</>}</p>}
             {card.result && <div className="dsh-atb-team-report">
               <strong>{t('team.report')} · {card.result.outcome}</strong>
               {card.result.report ? <><p>{card.result.report.summary}</p>{(['changedFiles','checks','artifacts'] as const).map(k => <div key={k}><b>{t(`team.${k}`)}</b><ul>{card.result!.report![k].map((v,i) => <li key={i}>{v}</li>)}</ul></div>)}<p>{card.result.report.risk}</p></> : <p>{t('team.noReport')}</p>}
@@ -228,8 +235,9 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
               {card.lane === 'public' && card.status === 'in_progress' && card.dispatch === 'claimed' && card.assignee === state?.memberId && !card.previousResults.length && (!job || job.phase === 'prepared') && <button className={button} disabled={busy || !view?.connected} onClick={() => { if (window.confirm(t('team.releaseConfirm'))) taskAction('release') }}>{t('team.release')}</button>}
               {((card.status === 'todo' && (!card.assignee || card.assignee === state?.memberId)) || (card.status === 'in_progress' && card.assignee === state?.memberId && (!job || job.phase === 'prepared'))) && <button className={button} data-primary="true" disabled={busy || !workspace || !view?.connected} onClick={() => { if (window.confirm(t('team.runConfirm'))) taskAction('run', { workspaceId: workspace }) }}>{t('team.run')}</button>}
               {displayJob && <small>{t('team.localExecution')}: {displayJob.phase} {displayJob.error ?? ''}</small>}
+              {displayJob?.liveError && <p className="dsh-atb-error">{t('team.liveSyncWarning')}: {displayJob.liveError}</p>}
             </>}
-            {card.comments.map(c => <div className="dsh-atb-team-text" key={c.author + c.id}><strong>{c.author === 'Leader' ? 'Leader' : memberName(c.author)}: </strong>{c.text}</div>)}
+            {card.comments.map(c => <div className="dsh-atb-team-text" key={c.author + c.id}><strong>{c.author === 'Leader' ? 'Leader' : memberName(c.author)}{c.source === 'agent' ? ' · ' + t('team.agentComment') : ''}: </strong>{c.text}</div>)}
             <textarea placeholder={t('team.comment')} value={comment} onChange={e => setComment(e.target.value)}/>
             <div className="dsh-atb-team-row"><button className={button} disabled={busy || !comment.trim() || !view?.connected} onClick={() => shareComment('comment')}>{t('team.comment')}</button>
               {leader && card.status === 'in_review' && <button className={button} disabled={busy || !comment.trim()} onClick={() => shareComment('reject')}>{t('team.reject')}</button>}</div>

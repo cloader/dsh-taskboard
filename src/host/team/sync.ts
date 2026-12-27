@@ -101,6 +101,19 @@ function validMembers(value: unknown, memberId: string): value is TeamMember[] {
   }
   return ids.has(memberId)
 }
+/** Validate the optional live snapshot before committing a member cache.
+ * Legacy peers send just the two booleans. New snapshots must match the
+ * authoritative DoD text/order and cannot carry malformed UI values. */
+function validProgress(card: TeamCard): boolean {
+  const progress = card.progress
+  if (progress === undefined) return true
+  if (!progress || typeof progress !== 'object' || typeof progress.blocked !== 'boolean' || typeof progress.waitingForHuman !== 'boolean') return false
+  if (progress.waitingReason !== undefined && (!progress.waitingForHuman || typeof progress.waitingReason !== 'string' || progress.waitingReason.length > 500)) return false
+  if (progress.localVersion === undefined) return progress.checklist === undefined && progress.waitingReason === undefined
+  if (!Number.isSafeInteger(progress.localVersion) || progress.localVersion < 1 || !Array.isArray(progress.checklist) || progress.checklist.length !== card.checklist.length) return false
+  return progress.checklist.every((item, i) => !!item && typeof item === 'object' && item.text === card.checklist[i]
+    && typeof item.checked === 'boolean' && (item.note === undefined || (item.checked && typeof item.note === 'string' && item.note.length <= 400)))
+}
 function validCards(value: unknown, memberId: string): value is TeamCard[] {
   if (!Array.isArray(value) || value.length > 5000) return false
   const ids = new Set<string>()
@@ -109,7 +122,9 @@ function validCards(value: unknown, memberId: string): value is TeamCard[] {
       !Number.isSafeInteger(c.version) || c.version < 1 || (c.lane !== 'public' && c.lane !== memberId) ||
       !['todo', 'in_progress', 'in_review', 'done', 'canceled'].includes(c.status) || c.unpublishedCanceled === true ||
       typeof c.title !== 'string' || typeof c.description !== 'string' || typeof c.prompt !== 'string' ||
-      typeof c.project !== 'string' || !Array.isArray(c.checklist) || !Array.isArray(c.comments) ||
+      typeof c.project !== 'string' || !Array.isArray(c.checklist) || c.checklist.length > 30 || c.checklist.some(text => typeof text !== 'string' || text.length > 200)
+      || !Array.isArray(c.comments) || c.comments.some(comment => !comment || typeof comment.id !== 'string' || typeof comment.author !== 'string' || typeof comment.text !== 'string' || !Number.isFinite(comment.at))
+      || !validProgress(c) ||
       !Array.isArray(c.previousResults) || !validAttachmentMetadata(c.attachments)) return false
     ids.add(c.id)
   }

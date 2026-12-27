@@ -379,6 +379,16 @@ async function unknownWorkspaceDetail(
   return parts.join('; ')
 }
 
+/** A local mirror is not authority: only its current running execution's
+ * Agent can produce explicit shared progress. Never infer from threadId on
+ * arbitrary comments (host-generated messages may have the same session). */
+function activeTeamAttempt(task: TaskRecord, sessionId: string): string | undefined {
+  const link = task.teamLink
+  if (!link?.executionId || task.trashedAt !== undefined) return undefined
+  const execution = task.executions.find(e => e.id === link.executionId)
+  return execution?.outcome === 'running' && execution.sessionId === sessionId ? link.attempt : undefined
+}
+
 /** Guard: version match. */
 function versionGuard(task: TaskRecord, ifVersion: number | undefined): void {
   if (ifVersion === undefined) {
@@ -740,6 +750,8 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           if (args.description !== undefined) next.description = args.description.trim()
           if (args.prompt !== undefined) next.prompt = normalizePrompt(args.prompt)
           if (args.urgency !== undefined) next.urgency = asUrgency(args.urgency)
+          if (task.teamLink && (args.blocked !== undefined || args.waitingForHuman !== undefined || args.waitingReason !== undefined)
+            && !activeTeamAttempt(task, actor.sessionId)) throw new ToolError(ERR.forbidden, 'only the current team execution may update its shared waiting/progress flags')
           if (args.blocked !== undefined) next.blocked = args.blocked
           if (dependenciesEnabled(ledger.settings) && args.blockedBy !== undefined) next.blockedBy = validateDependencies(ledger.tasks, next, args.blockedBy)
           applyHumanWaitingPatch(next, args)
@@ -862,7 +874,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
     name: 'taskboard_comment_add',
     description:
       'Append a progress/report comment to a task. When handing off to review, the comment should cover: '
-      + 'what changed, how it was verified, outcome, and remaining risks.',
+      + 'what changed, how it was verified, outcome, and remaining risks. On your running team mirror, this explicit comment is shared with the team; never include secrets or private conversation.',
     parameters: {
       id: { type: 'string', required: true, description: 'Task id.' },
       body: { type: 'string', required: true, description: 'Comment text (1..4000 chars).' },
@@ -900,7 +912,8 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           const { index, task } = liveTaskAt(ledger, args.id)
           if (task.status === 'archived') throw new ToolError(ERR.invalidTransition, 'archived tasks are immutable')
           next = structuredClone(task)
-          next.comments.push(comment)
+          const attempt = activeTeamAttempt(task, sessionId)
+          next.comments.push(attempt ? { ...comment, teamShareAttempt: attempt } : comment)
           next.version = task.version + 1
           next.updatedAt = deps.now()
           ledger.tasks[index] = next
@@ -993,7 +1006,7 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
     description:
       `Manage the task's acceptance checklist (DoD). Actions: "add" (append item texts, ≤10 per call), `
       + '"check" (mark an item done, with an optional evidence note), "uncheck" (reopen an item). '
-      + 'Checking items NEVER completes the task — done stays a user-only action. Requires ifVersion.',
+      + 'Checking items NEVER completes the task — done stays a user-only action. On a running team mirror, explicit evidence is shared; the Leader owns checklist items (no add). Never include secrets. Requires ifVersion.',
     parameters: {
       id: { type: 'string', required: true, description: 'Task id.' },
       action: { type: 'string', required: true, description: 'add | check | uncheck.' },
@@ -1035,6 +1048,10 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           versionGuard(task, args.ifVersion)
           if (task.status === 'archived') throw new ToolError(ERR.invalidTransition, 'archived tasks are immutable')
           next = structuredClone(task)
+          if (task.teamLink) {
+            if (!activeTeamAttempt(task, actor.sessionId)) throw new ToolError(ERR.forbidden, 'only the current team execution may check its mirror')
+            if (args.action === 'add') throw new ToolError(ERR.forbidden, 'Leader owns team checklist items; use a comment to propose a change')
+          }
           const checklist: ChecklistItem[] = next.checklist === undefined ? [] : [...next.checklist]
 
           if (args.action === 'add') {
