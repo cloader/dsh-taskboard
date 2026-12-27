@@ -26,6 +26,10 @@ const listen=async server=>{await new Promise(r=>server.listen(0,'127.0.0.1',r))
 const read=async req=>{const chunks=[];for await(const b of req)chunks.push(b);return Buffer.concat(chunks)}
 const endpoint=server=> 'http://127.0.0.1:'+server.address().port
 let sequence=0, heldTitle='', holdEntered=false
+let leaderTargetId='', expectedAgentPrivate='', leaderToolCalls=0
+const leaderToolNames=['taskboard_team_members','taskboard_team_list','taskboard_team_get','taskboard_team_dispatch']
+const observedTools={Leader:new Set(),A:new Set(),B:new Set()}
+const leaderResultErrors=[]
 function mock(name,ws){
   let requests=0, bashCalls=0, reportCalls=0
   const server=createServer(async(req,res)=>{
@@ -34,6 +38,7 @@ function mock(name,ws){
       if(req.method!=='POST'||!req.url.includes('/messages')){res.writeHead(404);res.end('{}');return}
       requests++
       const tools=body.tools??[], messages=body.messages??[], json=JSON.stringify(messages)
+      for(const t of tools)observedTools[name].add(t.name)
       const title=json.match(/TEAM_[A-Z0-9_]+/)?.[0]
       if (name==='A' && title && heldTitle===title) {
         holdEntered=true; const until=Date.now()+30000
@@ -44,7 +49,27 @@ function mock(name,ws){
       const bash=tools.find(t=>t.name==='bash'), report=tools.find(t=>t.name==='taskboard_execution_report')
       const priorBash=toolUses.some(t=>t.name==='bash'), priorReport=toolUses.some(t=>t.name==='taskboard_execution_report')
       let block={type:'text',text:'Deterministic team fixture done.'}, stop='end_turn'
-      if(title&&tId&&bash&&!priorBash){
+      if(name==='Leader'&&title==='TEAM_LEADER_AGENT'){
+        const plan=[
+          ['taskboard_team_members',{}],
+          ['taskboard_team_list',{limit:20}],
+          ['taskboard_team_dispatch',{action:'create',target:'member',memberId:leaderTargetId,requestId:'fixture-agent-private',title:'TEAM_AGENT_PRIVATE',project:'agent-sample',description:'Synthetic real Leader tool dispatch',prompt:'Write a marker and use the execution report tool',checklist:[]}],
+          ['taskboard_team_dispatch',{action:'create',target:'member',memberId:leaderTargetId,requestId:'fixture-agent-private',title:'TEAM_AGENT_PRIVATE',project:'agent-sample',description:'Synthetic real Leader tool dispatch',prompt:'Write a marker and use the execution report tool',checklist:[]}],
+          ['taskboard_team_dispatch',{action:'create',target:'public',requestId:'fixture-agent-public',title:'TEAM_AGENT_PUBLIC',project:'agent-sample',prompt:'Synthetic public task',checklist:[]}],
+          ['taskboard_team_get',{id:expectedAgentPrivate}],
+        ]
+        const completed=toolUses.filter(t=>leaderToolNames.includes(t.name)).length
+        const ids=new Set(toolUses.filter(t=>leaderToolNames.includes(t.name)).map(t=>t.id))
+        for(const m of messages)if(Array.isArray(m.content))for(const c of m.content)if(c.type==='tool_result'&&ids.has(c.tool_use_id)&&c.is_error===true)leaderResultErrors.push(c.tool_use_id)
+        if(completed<plan.length){
+          const [tool,input]=plan[completed]
+          if(!tools.some(t=>t.name===tool))throw Error('Missing Leader tool '+tool)
+          leaderToolCalls++;stop='tool_use'
+          block={type:'tool_use',id:'toolu_team_'+(++sequence),name:tool,input}
+        }else if(report&&!priorReport){
+          reportCalls++;stop='tool_use';block={type:'tool_use',id:'toolu_team_'+(++sequence),name:'taskboard_execution_report',input:{summary:'Leader dispatched member and public cards using team tools',changedFiles:[],checks:['synthetic real host'],artifacts:[]}}
+        }
+      }else if(title&&tId&&bash&&!priorBash){
         bashCalls++;stop='tool_use'
         const dir=join(ws,'.dsh-worktrees',tId)
         const marker='sentinel-'+title+'.txt'
@@ -138,15 +163,20 @@ try{
   const base='http://127.0.0.1:'+port
   let ia=(await L.team('invite',{name:'A'})).value;const ib=(await L.team('invite',{name:'B'})).value
   let drop=false, dropped=0, blockBegin=false, loseBeginAck=false, rejectReportId=''
+  let invalidateCursor=false
+  const wire=[]
   const proxy=createServer(async(req,res)=>{
     try{
-      const body=await read(req)
+      let body=await read(req)
+      const stateRequest=req.url==='/v1/state'?JSON.parse(body):undefined
+      if(invalidateCursor&&stateRequest?.cursor){stateRequest.cursor='invalid-cursor-fixture';body=Buffer.from(JSON.stringify(stateRequest));invalidateCursor=false}
       if(blockBegin && req.url==='/v1/begin'){res.destroy();return}
       if(rejectReportId && req.url==='/v1/report' && JSON.parse(body).id===rejectReportId){
         res.writeHead(409,{'content-type':'application/json'});res.end(JSON.stringify({ok:false,error:{message:'synthetic per-card conflict'}}));return
       }
       const upstream=await fetch(base+req.url,{method:req.method,headers:{authorization:req.headers.authorization??'','content-type':'application/json'},body})
       const data=await upstream.text()
+      if(stateRequest&&upstream.ok){const value=JSON.parse(data).value;wire.push({kind:value.kind??'legacy',size:Buffer.byteLength(data),cursor:!!stateRequest.cursor,cardIds:(value.cards??[]).map(c=>c.id),removed:value.removed??[]})}
       if(loseBeginAck&&req.url==='/v1/begin'&&upstream.ok){res.destroy();return}
       if(drop&&req.url==='/v1/report'&&upstream.ok){dropped++;res.destroy();return}
       res.writeHead(upstream.status,{'content-type':'application/json'});res.end(data)
@@ -166,12 +196,41 @@ try{
   await L.team('cancel',{id:draft.id,ifVersion:(await getCard(L,draft.id)).version})
   assert.ok((await snapshot(L)).members.find(m=>m.id===ia.id).lastSeenAt>0)
   pass('unpublished draft hidden on real member host; versioned edit, publish and member presence')
+  const hiddenCanceled=await create(L,'TEAM_CANCELED_UNPUBLISHED','public',{backlog:true})
+  await L.team('cancel',{id:hiddenCanceled.id,ifVersion:hiddenCanceled.version})
+  assert.ok(!(await snapshot(A)).cards.some(c=>c.id===hiddenCanceled.id))
+  assert.ok(!(await snapshot(B)).cards.some(c=>c.id===hiddenCanceled.id))
+  assert.equal((await A.team('comment',{id:hiddenCanceled.id,requestId:randomUUID(),text:'should not be visible'},true)).status,404)
   const privateA=await create(L,'TEAM_PRIVATE_A',ia.id), privateB=await create(L,'TEAM_PRIVATE_B',ib.id)
   assert.deepEqual((await snapshot(A)).cards.filter(c=>c.lane!=='public').map(c=>c.id),[privateA.id])
   assert.deepEqual((await snapshot(B)).cards.filter(c=>c.lane!=='public').map(c=>c.id),[privateB.id])
   assert.equal((await run(B,privateA,true)).status,404)
   assert.ok(!JSON.stringify(await A.get('/team')).includes(ia.token))
   pass('real Leader/A/B DSH hosts, isolated private lanes and known-ID rejection')
+  await A.team('sync',{})
+  await waitFor(()=>wire.some(w=>w.kind==='delta'&&w.cardIds.length===0),'no-op increment response on actual member host')
+  const emptyDelta=wire.find(w=>w.kind==='delta'&&w.cardIds.length===0)
+  const beforeDelta=wire.length
+  const deltaCard=await create(L,'TEAM_DELTA_VISIBLE','public')
+  await waitFor(async()=> (await snapshot(A)).cards.some(c=>c.id===deltaCard.id),'new card via actual incremental sync')
+  assert.ok(wire.slice(beforeDelta).some(w=>w.kind==='delta'&&w.cardIds.includes(deltaCard.id)))
+  assert.ok(wire.every(w=>!w.cardIds.includes(privateB.id)&&!w.cardIds.includes(hiddenCanceled.id)),'private B and unpublished canceled draft never appear in member A wire replies')
+  invalidateCursor=true
+  const beforeFull=wire.length
+  await A.team('sync',{})
+  await waitFor(()=>wire.slice(beforeFull).some(w=>w.kind==='full'),'invalid cursor falls back to full')
+  assert.ok((await snapshot(A)).cards.some(c=>c.id===privateA.id))
+  const full=wire.slice(beforeFull).find(w=>w.kind==='full')
+  assert.ok(emptyDelta.size<full.size)
+  // An old client sends only deviceId and must continue to receive full TeamState.
+  const deviceId=JSON.parse(await readFile(join(A.home,'dsh-taskboard-team-client.json'),'utf8')).deviceId
+  const old=await fetch(base+'/v1/state',{method:'POST',headers:{authorization:'Bearer '+ia.token,'content-type':'application/json'},body:JSON.stringify({deviceId})})
+  assert.equal(old.status,200)
+  const oldView=(await old.json()).value
+  assert.ok(!oldView.sync&&oldView.cards.some(c=>c.id===deltaCard.id)&&!oldView.cards.some(c=>c.id===privateB.id))
+  await L.team('cancel',{id:deltaCard.id,ifVersion:deltaCard.version})
+  pass('real incremental no-op, visible change, private isolation, invalid cursor full recovery, legacy fallback',{noOpBytes:emptyDelta.size,fullBytes:full.size})
+
   // First private delivery automatically shares its report; lose server ack.
   drop=true
   const first=await run(A,privateA)
@@ -309,6 +368,36 @@ try{
   await A.team('unmap',{project:'sample'})
   assert.equal((await A.get('/team')).mappings.sample,undefined)
   pass('authorized auto mapping executes public Leader assignment, never unassigned public cards')
+  // Real Leader local task runs with normal DSH Agent registration, sends
+  // team tools to the deterministic model fixture, then a different host
+  // auto-executes the resulting private card with its explicitly mapped project.
+  leaderTargetId=ia.id
+  const {createHash}=await import('node:crypto')
+  expectedAgentPrivate='team-agent-'+createHash('sha256').update((await snapshot(L)).serverId+':fixture-agent-private').digest('hex').slice(0,32)
+  await A.team('mapping',{project:'agent-sample',workspaceId:A.workspaceId,auto:true})
+  const leaderCard=await L.post('/tasks',{title:'TEAM_LEADER_AGENT',workspaceId:L.workspaceId,description:'Synthetic Leader Agent team dispatch invocation',urgency:'normal',isolation:'none'})
+  await L.post('/tasks/'+leaderCard.id+'/run',{})
+  const agentPrivate=await waitFor(async()=>{const c=(await snapshot(L)).cards.find(c=>c.title==='TEAM_AGENT_PRIVATE');return c?.status==='in_review'?c:null},'Leader tool private task automatically executed on member A')
+  reportCheck(agentPrivate,'A')
+  const agentPublic=await waitFor(async()=> (await snapshot(L)).cards.find(c=>c.title==='TEAM_AGENT_PUBLIC'),'Leader tool public task created')
+  assert.equal(agentPublic.lane,'public');assert.equal(agentPublic.assignee,undefined);assert.equal(agentPublic.status,'todo')
+  await waitFor(async()=>{const local=await L.get('/tasks/'+leaderCard.id);return leaderToolCalls>=6&&local.executions.some(e=>e.outcome==='succeeded')},'Leader list/get, duplicate dispatch and local task settled')
+  assert.deepEqual(leaderResultErrors,[])
+  assert.equal((await snapshot(L)).cards.filter(c=>c.title==='TEAM_AGENT_PRIVATE').length,1)
+  assert.ok(leaderToolNames.every(n=>observedTools.Leader.has(n)))
+  assert.ok(leaderToolNames.every(n=>!observedTools.A.has(n)&&!observedTools.B.has(n)))
+  assert.equal(agentPrivate.status,'in_review','Agent reports are never acceptance')
+  await L.team('accept',{id:agentPrivate.id,ifVersion:agentPrivate.version})
+  await A.team('unmap',{project:'agent-sample'})
+  pass('real Leader Agent members/list/get/dispatch, stable retry dedup, public pool and private auto-run by A; human-only acceptance remains enforced',{leaderToolCalls})
+  // Restart Leader while a client still holds a cursor. The instance-local
+  // history must miss safely and refresh full without creating duplicates.
+  const beforeLeaderRestart=wire.length
+  await stop(L);await boot(L)
+  await waitFor(async()=>{await snapshot(A);return wire.slice(beforeLeaderRestart).some(w=>w.kind==='full')},'full snapshot following Leader restart')
+  assert.equal((await snapshot(A)).cards.find(c=>c.id===agentPrivate.id)?.status,'done')
+  pass('Leader restart while member retains an old delta cursor safely restores full member view')
+
   if (process.env.TEAM_GUI_CHROMIUM) {
     const {default: puppeteer}=await import('puppeteer-core')
     const browser=await puppeteer.launch({executablePath:process.env.TEAM_GUI_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']})
