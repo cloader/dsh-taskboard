@@ -306,6 +306,7 @@ export class TeamAuthority {
         ledger.deliveries ??= {}
         if (!existing && Object.keys(ledger.deliveries).length >= 100) return reject(400, 'Shared delivery storage limit reached')
         ledger.deliveries[c.id] = {attempt: c.attempt!, memberId: member, executionId: c.result!.executionId, links, ...(patch ? {patch} : {}), sharedAt: Date.now()}
+        if (Buffer.byteLength(JSON.stringify(ledger.deliveries)) > 4 * 1024 * 1024) return reject(413, 'Shared delivery storage byte limit reached')
         bump(c)
         return {shared: true}
       }

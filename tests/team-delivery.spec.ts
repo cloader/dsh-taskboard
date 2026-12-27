@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -97,7 +97,23 @@ describe('team delivery authority',()=>{
       expect(json).not.toContain('actual committed addition'); expect(json).not.toContain('/pull/42')
       await expect(ask(actor,'delivery-review',target)).rejects.toMatchObject({status: actor===a?404:409})
     }
+    // Simulate a populated private store without creating 84 extra cards:
+    // keep existing valid records under the aggregate quota, then reject a
+    // replacement that would exceed it. The failed write must not persist.
+    const file=join(dir,'ledger.json')
+    const ledger=JSON.parse(await readFile(file,'utf8'))
+    const old=ledger.deliveries[c.id]
+    const maxPatch='diff --git '+ 'x'.repeat(MAX_PATCH_BYTES-'diff --git '.length)
+    for(let i=0;i<84;i++) ledger.deliveries['fixture-'+i]={...old,executionId:'fixture-'+i,patch:maxPatch}
+    ledger.deliveries['padding']={...old,patch:'diff --git '}
+    const padding=4*1024*1024-Buffer.byteLength(JSON.stringify(ledger.deliveries))-2048
+    expect(padding).toBeGreaterThanOrEqual(0)
+    ledger.deliveries.padding.patch+='x'.repeat(padding)
+    expect(Buffer.byteLength(JSON.stringify(ledger.deliveries))).toBeLessThan(4*1024*1024)
+    await writeFile(file,JSON.stringify(ledger))
     const v=(await authority.state()).cards[0]!.version
+    await expect(ask(a,'delivery-share',{...body,ifVersion:v,patch:maxPatch})).rejects.toMatchObject({status:413})
+    expect(await authority.admin('delivery-review',target)).toMatchObject({patch:body.patch})
     const rejected=await authority.admin('reject',{id:c.id,ifVersion:v,requestId:'reject',text:'rework'}) as TeamCard
     await expect(authority.admin('delivery-review',target)).rejects.toMatchObject({status:409})
     await ask(a,'claim',{id:c.id,ifVersion:rejected.version})
