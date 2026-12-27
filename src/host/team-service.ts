@@ -69,7 +69,18 @@ export class TeamService {
     this.runner.dispose()
   }
 
-  private async activate(c: Settings, automaticPort = false): Promise<void> {
+  private async clientSecret(proof: string): Promise<string> {
+    const store = this.options.credentials()
+    if (!store) throw new Error('credentials_unavailable')
+    const record = await store.modifyRecord('dsh-taskboard/team-' + proof.toLowerCase(), current => Promise.resolve(current ?? {
+      kind: 'grant', payload: { secret: randomBytes(32).toString('hex') },
+    }))
+    const secret = (record?.payload as { secret?: string } | undefined)?.secret
+    if (!secret || !/^[a-f0-9]{64}$/.test(secret)) throw new Error('credentials_unavailable')
+    return secret
+  }
+
+  private async activate(c: Settings, automaticPort = false, clientSecret?: string): Promise<void> {
     this.warning = undefined
     if (c.mode === 'local') return
     if (c.mode === 'server') {
@@ -107,14 +118,7 @@ export class TeamService {
         catch { this.warning = 'discovery_failed' }
       }
     } else if (c.mode === 'client') {
-      const store = this.options.credentials()
-      if (!store) throw new Error('credentials_unavailable')
-      const record = await store.modifyRecord('dsh-taskboard/team-' + c.proof!.toLowerCase(), current => Promise.resolve(current ?? {
-        kind: 'grant', payload: { secret: randomBytes(32).toString('hex') },
-      }))
-      const secret = (record?.payload as { secret?: string } | undefined)?.secret
-      if (!secret || !/^[a-f0-9]{64}$/.test(secret)) throw new Error('credentials_unavailable')
-      this.secret = secret
+      this.secret = clientSecret ?? await this.clientSecret(c.proof!)
       this.timer = setInterval(() => { void this.poll() }, 5000)
       this.timer.unref()
     } else throw new Error('invalid_mode')
@@ -135,10 +139,12 @@ export class TeamService {
     } catch { this.warning = 'team_sync_failed' } finally { this.busy = false }
   }
 
-  private async configure(cmd: TeamCommand): Promise<void> {
+  private async configure(cmd: TeamCommand): Promise<TeamView> {
     if (this.runner.pending() && this.config.grant) throw new Error('team_execution_pending')
     const c = defaults()
     const old = this.config
+    let joined: TeamView | undefined
+    let secret: string | undefined
     if (old.mode === 'client') {
       await this.runner.refreshJournal()
       if (this.runner.pending()) throw new Error('team_execution_pending')
@@ -161,17 +167,38 @@ export class TeamService {
         c.grant = old.grant
         c.serverId = old.serverId
       }
+      if (cmd.op === 'joinInvite') {
+        const name = display(cmd.name), device = display(cmd.device)
+        if (old.mode === 'server' && old.proof === c.proof) throw new Error('own_team_invite')
+        // Keep the current session intact until the invited server accepts the request.
+        // Probe before allocating a credential. The actual RPC checks the pin again.
+        if (await contact(c.endpoint) !== c.proof) throw new Error('server_identity_changed')
+        if (this.closed) throw new Error('disposed')
+        secret = await this.clientSecret(c.proof)
+        const out = await contact(c.endpoint, c.proof, secret, { op: 'apply', name, device, source: 'invite' })
+        if (this.closed) throw new Error('disposed')
+        if (typeof out === 'string' || !out.serverId || (c.serverId && c.serverId !== out.serverId)) throw new Error('server_identity_changed')
+        if (!out.identity && !out.requests?.some(r => r.status === 'pending')) throw new Error('invalid_team_response')
+        if (old.mode === 'client' && old.proof === c.proof && old.serverId === out.serverId && old.grant === out.identity) {
+          c.bindings = old.bindings
+        } else c.bindings = []
+        c.serverId = out.serverId
+        c.grant = out.identity
+        joined = { ...out, endpoint: c.endpoint, proof: c.proof, bindings: c.bindings, pending: this.runner.pending() }
+      }
     } else if (cmd.mode !== 'local') throw new Error('invalid_mode')
     this.stop()
     try {
-      await this.activate(c, cmd.port === undefined)
+      await this.activate(c, cmd.port === undefined, secret)
       await saveState(this.options.file, c)
       this.config = c
+      if (joined) this.cache = joined
     } catch (error) {
       this.stop()
       await this.activate(old).catch(() => { this.warning = 'team_start_failed' })
       throw error
     }
+    return joined ?? this.snapshot()
   }
 
   private async serverIdentity(): Promise<string> {
@@ -231,8 +258,9 @@ export class TeamService {
 
   private async dispatch(cmd: TeamCommand): Promise<TeamView> {
     if (this.closed || !cmd || typeof cmd.op !== 'string') throw new Error('invalid_team_request')
-    if (cmd.op === 'configure') await this.configure(cmd)
-    if (cmd.op === 'snapshot' || cmd.op === 'configure') return this.snapshot()
+    if (cmd.op === 'joinInvite') return this.configure({ ...cmd, mode: 'client' })
+    if (cmd.op === 'configure') return this.configure(cmd)
+    if (cmd.op === 'snapshot') return this.snapshot()
     if (cmd.op === 'discover') return { ...await this.snapshot(), servers: await discover() }
     if (cmd.op === 'probe') return { ...await this.snapshot(), proof: await contact(cmd.endpoint ?? '') as string }
     if (this.ledger) {

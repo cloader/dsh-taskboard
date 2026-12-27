@@ -12,6 +12,7 @@ import { managedCertificate, teamInterfaces } from '../src/host/team-setup.ts'
 import { TaskStore } from '../src/host/store.ts'
 import type { CredentialRecord } from '../src/host/jira-credentials.ts'
 import type { TeamCommand, TeamView } from '../src/shared/team.ts'
+import { formatTeamInvite, parseTeamInvite } from '../src/shared/team-invite.ts'
 
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose() })
@@ -78,6 +79,55 @@ it('creates a pinned HTTPS team without paths or port, reuses its identity and k
     online: true, proof: first.proof, serverId: first.serverId, endpoint: first.endpoint,
   })
   expect(await contact(first.endpoint)).toBe(first.proof)
+})
+
+it('applies by invitation only after pin verification and keeps the active team on failure', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'team-invite-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  const secrets = new Map<string, CredentialRecord>()
+  const build = (file: string) => {
+    const service = new TeamService({
+      file: join(dir, file), store: new TaskStore({ file: join(dir, file + '.local') }),
+      credentials: () => ({ modifyRecord: async (key, mutate) => {
+        const value = await mutate(secrets.get(key))
+        if (value) secrets.set(key, value)
+        return value
+      } }),
+      exists: () => true, run: async () => { throw new Error('unused') },
+    })
+    cleanup.push(async () => service.dispose())
+    return service
+  }
+  const leader = build('leader'), client = build('client')
+  await leader.start()
+  await client.start()
+  const team = await leader.command({ op: 'configure', mode: 'server', host: '127.0.0.1', name: 'Team' })
+  const parsed = parseTeamInvite(formatTeamInvite(team))
+  if ('error' in parsed) throw new Error(parsed.error)
+  const cmd = { op: 'joinInvite', endpoint: parsed.endpoint, proof: parsed.proof, name: 'Member', device: 'Laptop' }
+  const wrong = { ...cmd, proof: '0'.repeat(64) }
+  await expect(leader.command(cmd)).rejects.toThrow('own_team_invite')
+  await expect(client.command(wrong)).rejects.toThrow('server_identity_changed')
+  expect(secrets.size).toBe(0)
+  expect((await client.command({ op: 'snapshot' })).mode).toBe('local')
+  expect((await leader.command({ op: 'snapshot' })).requests).toHaveLength(0)
+  const pending = await client.command(cmd)
+  expect(pending.requests).toMatchObject([{ status: 'pending', source: 'invite', name: cmd.name, device: cmd.device }])
+  expect(pending.requests[0]!.pairingCode).toBeTruthy()
+  expect((await client.command(cmd)).requests).toEqual(pending.requests)
+  const leaderView = await leader.command({ op: 'snapshot' })
+  expect(leaderView.requests).toEqual(pending.requests)
+  await leader.command({ op: 'approve', id: pending.requests[0]!.id })
+  const approved = await client.command({ op: 'snapshot' })
+  expect(approved.identity).toBeTruthy()
+  await client.command({ op: 'bind', space: 'shared', projectKey: 'P', workspaceId: 'local' })
+  await expect(client.command(wrong)).rejects.toThrow('server_identity_changed')
+  for (const action of [{ op: 'snapshot' }, cmd]) {
+    expect(await client.command(action)).toMatchObject({
+      identity: approved.identity, online: true, proof: team.proof, bindings: [{ workspaceId: 'local' }],
+    })
+  }
+  expect((await leader.command({ op: 'snapshot' })).requests).toHaveLength(1)
 })
 
 it('isolates approved peers and serializes competing claims over the TLS listener', async () => {

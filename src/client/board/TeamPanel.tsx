@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { TeamCommand, TeamTask, TeamView } from '../../shared/team.ts'
+import { formatTeamInvite, parseTeamInvite, type TeamInvite } from '../../shared/team-invite.ts'
 import { authorized, inDates, initialFilters, query, reviewRun, statuses, summarize, visibleTasks, type TaskPage } from '../team-query.ts'
 import { localeStore, translate, useT } from '../i18n/runtime.ts'
 
@@ -56,6 +57,13 @@ const setupErrors: Record<string, string> = {
   certificate_expired: '证书已过期或尚未生效，请检查系统时间或更换证书。',
   discovery_failed: '局域网发现不可用，成员仍可使用邀请中的地址连接。',
   team_start_failed: '上次启动失败，请检查网卡、端口和证书后重新保存。',
+  server_identity_changed: '服务身份或证书指纹不匹配，已停止连接。请向负责人核实最新邀请。',
+  own_team_invite: '这是本机提供的团队服务，请在成员设备上使用邀请。',
+  team_offline: '无法连接团队服务，请确认负责人已上线，并检查网络和端口。',
+  team_timeout: '连接团队服务超时，请检查网络后重试。',
+  invalid_name: '请填写有效的名称，最多 64 个字符。',
+  requests_full: '待审批的申请已满，请联系负责人处理。',
+  team_execution_pending: '还有团队执行记录待同步，请同步完成后再切换。',
 }
 
 async function request(command: TeamCommand) {
@@ -90,8 +98,8 @@ export function TeamPanel({ workspaces, onClose }: Props) {
       if (!alive.current || generation !== revision.current) return undefined
       if (command.op !== 'probe' && command.op !== 'discover') setView(next)
       if (command.op === 'snapshot' && next.online) setError(current => current === lastSnapshotError.current ? '' : current)
-      if (command.op === 'configure') {
-        setJoinSource(command.source ?? 'address')
+      if (command.op === 'configure' || command.op === 'joinInvite') {
+        setJoinSource(command.op === 'joinInvite' ? 'invite' : command.source ?? 'address')
         setPage(command.mode === 'server' ? 'service' : undefined)
       }
       return next
@@ -155,7 +163,7 @@ export function TeamPanel({ workspaces, onClose }: Props) {
       <div className="dsh-atb-modal-body" style={{ display: 'flex', flexDirection: 'column', fontSize: 13 }}>
         {view && <nav className={row}>{pages.map(p => <button key={p} className={button} aria-pressed={current === p} data-primary={current === p} onClick={() => { setPage(p); setError('') }}>{p === 'board' && !leader ? '我的专属区与共享区' : label(p)}</button>)}</nav>}
         {(error || view?.error) && <div className="dsh-atb-error" role="alert">{error || setupErrors[view?.error ?? ''] || view?.error}</div>}
-        {busy && <span role="status">{busy === 'discover' ? '搜索中…' : '处理中…'}</span>}
+        {busy && <span role="status">{busy === 'discover' ? '搜索中…' : busy === 'joinInvite' ? '正在核对指纹并提交申请…' : '处理中…'}</span>}
         {view && <fieldset key={[view.mode, view.serverId, view.identity, current].join(':')} disabled={!!busy} className={stack} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, flexShrink: 0 }}>
           {current === 'service' ? <Service view={view} send={send}/> : current === 'join' ? <Join view={view} send={send} source={joinSource}/> :
             <fieldset className={stack} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }} disabled={!connected && !['board', 'review', 'follow', 'summary'].includes(current)}>
@@ -243,6 +251,41 @@ function ServerSetup({ view, send }: Context) {
 }
 
 function Connect({ view, send }: Context) {
+  const [text, setText] = useState('')
+  const parsed = text.trim() ? parseTeamInvite(text) : undefined
+  return <>
+    <Field title="团队邀请">
+      <textarea rows={3} placeholder="在此粘贴负责人复制的完整邀请信息" value={text} onChange={e => setText(e.target.value)}/>
+    </Field>
+    {parsed ? <>
+      {'error' in parsed ? <div role="alert" className="dsh-atb-error">{parsed.error}</div>
+        : <ApplyInvite view={view} send={send} invite={parsed}/>}
+      <div><button className={button} onClick={() => setText('')}>清空邀请</button></div>
+    </> : <ManualConnect view={view} send={send} paste={setText}/>}
+  </>
+}
+
+function ApplyInvite({ invite, view, send }: Context & { invite: TeamInvite }) {
+  const [suffix] = useState(() => crypto.getRandomValues(new Uint16Array(1))[0]!.toString(16).padStart(4, '0').toUpperCase())
+  return <form className={stack} onSubmit={event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    if (view.mode === 'server' && !confirm('申请成功后将停止本机团队服务并切换到新团队，继续？')) return
+    if (view.mode === 'client' && view.proof !== invite.proof && !confirm('申请成功后将断开当前团队并切换到新团队，继续？')) return
+    void send({ op: 'joinInvite', endpoint: invite.endpoint, proof: invite.proof,
+      name: String(data.get('name')).trim(), device: String(data.get('device')).trim() })
+  }}>
+    <div role="status"><strong>{invite.team}</strong> · {invite.endpoint}<br/>SHA-256 · <code>{invite.proof}</code></div>
+    <div style={grid}>
+      <Field title="昵称"><input name="name" required maxLength={64} pattern=".*\S.*" defaultValue={'成员 ' + suffix}/></Field>
+      <Field title="设备名称"><input name="device" required maxLength={64} pattern=".*\S.*" defaultValue={'设备 ' + suffix}/></Field>
+    </div>
+    <div>请确认邀请来自可信的负责人。证书指纹核对通过后，将发送上面的昵称和设备名称。</div>
+    <div><button className={button} data-primary>一键申请加入</button></div>
+  </form>
+}
+
+function ManualConnect({ view, send, paste }: Context & { paste: (text: string) => void }) {
   const [endpoint, setEndpoint] = useState(view.mode === 'client' ? view.endpoint : '')
   const [source, setSource] = useState('address')
   const [verified, setVerified] = useState(false)
@@ -263,7 +306,11 @@ function Connect({ view, send }: Context) {
     {servers?.map(s => <div key={s.endpoint} className={row}>{s.name} · {s.endpoint}
       <button className={button} onClick={() => choose(s.endpoint, s.proof, 'discovery')}>选择服务</button>
     </div>)}
-    <Field title="连接地址"><input type="url" placeholder="https://192.168.1.10:8443" value={endpoint} onChange={e => choose(e.target.value.trim())}/></Field>
+    <Field title="连接地址"><input type="url" placeholder="https://192.168.1.10:8443" value={endpoint} onChange={e => choose(e.target.value.trim())}
+      onPaste={e => {
+        const text = e.clipboardData.getData('text/plain').trim()
+        if (/[\r\n]/.test(text)) { e.preventDefault(); paste(text) }
+      }}/></Field>
     <div className={row}>
       <button className={button} disabled={!endpoint} onClick={async () => {
         setVerified(false)
@@ -349,8 +396,7 @@ function Requests({ view, send }: Context) {
 }
 
 function Invitation({ view }: Pick<Context, 'view'>) {
-  const invite = ['DSH 团队邀请 · ' + view.name, view.endpoint, 'SHA-256 ' + view.proof,
-    '在「团队协作 → Client · 连接团队」填写地址，核对指纹后提交申请，再与负责人核对配对码。'].join('\n')
+  const invite = formatTeamInvite(view)
   const [copy, setCopy] = useState('')
   useEffect(() => { setCopy('') }, [invite])
   if (!view.online || !view.endpoint || !view.proof) return null

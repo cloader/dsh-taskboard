@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TeamPanel } from '../src/client/board/TeamPanel.tsx'
 import { query, initialFilters, summarize, visibleTasks } from '../src/client/team-query.ts'
 import type { TeamTask, TeamView } from '../src/shared/team.ts'
+import { formatTeamInvite, parseTeamInvite } from '../src/shared/team-invite.ts'
 import { waitFor } from './wait-for.ts'
 
 const task = (patch: Partial<TeamTask> = {}): TeamTask => ({
@@ -60,7 +61,73 @@ describe('team query', () => {
   })
 })
 
+const invite = { name: '开发组', endpoint: 'https://192.168.1.23:8443', proof: 'AC'.repeat(32) }
+
+describe('team invitations', () => {
+  it('round-trips both Leader formats, Windows line endings and colon-separated fingerprints', () => {
+    const expected = { team: invite.name, endpoint: invite.endpoint, proof: invite.proof }
+    const current = formatTeamInvite(invite)
+    expect(parseTeamInvite(current.replaceAll('\n', '\r\n\r\n'))).toEqual(expected)
+    expect(parseTeamInvite(current.replace(invite.proof, Array(32).fill('ac').join(':')))).toEqual(expected)
+    expect(parseTeamInvite([invite.name, invite.endpoint, 'team-1', 'SHA-256 ' + invite.proof].join('\n'))).toEqual(expected)
+  })
+  it('rejects unsafe addresses, partial fingerprints and ambiguous invitations', () => {
+    const valid = formatTeamInvite(invite)
+    for (const address of ['http://10.0.0.1', 'https://0.0.0.0', 'https://10.0.0.01', 'https://test.invalid',
+      'https://10.0.0.1:0', 'https://10.0.0.1:65536', 'https://1.1.1.256', 'https://10.0.0.1/path',
+      'https://name@10.0.0.1', 'https://10.0.0.1?foo=bar']) {
+      expect(parseTeamInvite(valid.replace(invite.endpoint, address))).toHaveProperty('error')
+    }
+    for (const input of [valid.replace(invite.proof, 'AC...AC'), valid + '\n' + valid, valid + '\nSHA-256 ' + invite.proof, invite.endpoint]) {
+      expect(parseTeamInvite(input)).toHaveProperty('error')
+    }
+  })
+})
+
 describe('team panel', () => {
+  it('previews the invitation locally, submits one command and lands on the pending pairing code', async () => {
+    const local = view({ mode: 'local', identity: '', endpoint: '', members: [] })
+    const pending = view({ ...invite, identity: '', members: [], requests: [{
+      id: 'r1', name: '开发者', device: 'Laptop', source: 'invite', status: 'pending', submittedAt: 1, pairingCode: 'ABCD1234',
+    }] })
+    const fetcher = vi.fn(async (_: unknown, init?: RequestInit) => response(JSON.parse(String(init?.body)).op === 'joinInvite' ? pending : local))
+    await mount(fetcher)
+    await click('Client · 连接团队')
+    await fill('团队邀请', formatTeamInvite(invite))
+    expect(host.textContent).toContain(invite.proof)
+    expect(host.textContent).toContain(invite.endpoint)
+    expect(host.textContent).toContain(invite.name)
+    expect(host.querySelector<HTMLInputElement>('input[name=name]')?.value).toMatch(/^成员 /)
+    expect(host.querySelector<HTMLInputElement>('input[name=device]')?.value).toMatch(/^设备 /)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await fill('昵称', '开发者')
+    await fill('设备名称', 'Laptop')
+    await click('一键申请加入')
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({
+      op: 'joinInvite', endpoint: invite.endpoint, proof: invite.proof, name: '开发者', device: 'Laptop',
+    })
+    expect(host.textContent).toContain('核对配对码 ABCD1234')
+    expect(btn('撤回申请')).toBeDefined()
+    expect(btn('提交申请')).toBeUndefined()
+  })
+
+  it('accepts a full paste in the address field, clears stale previews and blocks invalid submissions', async () => {
+    const fetcher = vi.fn(async () => response(view({ mode: 'local', identity: '', endpoint: '' })))
+    await mount(fetcher)
+    await click('搜索及申请加入')
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => formatTeamInvite(invite) } })
+    await act(async () => { host.querySelector('input[type=url]')!.dispatchEvent(paste) })
+    expect(paste.defaultPrevented).toBe(true)
+    expect(btn('一键申请加入')).toBeDefined()
+    await fill('团队邀请', formatTeamInvite(invite).replace(invite.proof, '123'))
+    expect(host.textContent).toContain('缺少完整')
+    expect(btn('一键申请加入')).toBeUndefined()
+    await click('清空邀请')
+    expect(btn('一键搜索')).toBeDefined()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
   it('creates a team from defaults and copies an invitation immediately without disclosing local settings', async () => {
     const interfaces = [{ name: 'Wi-Fi', address: '192.168.1.2', private: true }, { name: 'Ethernet', address: '10.0.1.3', private: true }]
     const initial = view({ mode: 'local', identity: '', endpoint: '', interfaces })
