@@ -5,7 +5,10 @@ import type { TeamCard, TeamMember, TeamResult, TeamState } from '../../shared/t
 import { editJson, readJson } from './persistence.ts'
 
 type StoredMember = TeamMember & { tokenHash: string; deviceId?: string }
-type Ledger = { schema: 1; serverId: string; members: StoredMember[]; cards: TeamCard[] }
+// Private receipts, never returned by view() or member APIs. The session is
+// hashed to retain a local audit reference without exposing conversation IDs.
+type AgentDispatchReceipt = { cardId: string; inputHash: string; actorHash: string; at: number }
+type Ledger = { schema: 1; serverId: string; members: StoredMember[]; cards: TeamCard[]; agentDispatches?: Record<string, AgentDispatchReceipt> }
 const initial = (): Ledger => ({ schema: 1, serverId: randomUUID(), members: [], cards: [] })
 export class TeamError extends Error {
   constructor(public readonly status: number, message: string) { super(message) }
@@ -26,6 +29,7 @@ const findMember = (ledger: Ledger, id: unknown): StoredMember =>
   ledger.members.find(m => m.id === id && !m.revoked) ?? reject(404, 'Member not found or revoked')
 function validateLedger(ledger: Ledger): void {
   if (ledger.schema !== 1 || typeof ledger.serverId !== 'string' || !Array.isArray(ledger.members) || !Array.isArray(ledger.cards)) reject(500, 'Invalid team ledger')
+  if (ledger.agentDispatches !== undefined && (!ledger.agentDispatches || typeof ledger.agentDispatches !== 'object' || Array.isArray(ledger.agentDispatches))) reject(500, 'Invalid agent dispatch receipts')
 }
 function visible(card: TeamCard, member: string): boolean { return card.status !== 'backlog' && (card.lane === 'public' || card.lane === member) }
 function neverExecuted(c: TeamCard): boolean { return !c.attempt && !c.result && !c.previousResults.length && !c.reviewFeedback }
@@ -41,6 +45,30 @@ function checkVersion(c: TeamCard, body: Record<string, unknown>): void {
 function checkAttempt(c: TeamCard, member: string, body: Record<string, unknown>): void {
   if (!visible(c, member)) reject(404, 'Task not found')
   if (c.assignee !== member || !c.attempt || c.attempt !== body.attempt) reject(409, 'Execution is no longer authorized')
+}
+/** Canonicalize agent dispatch before hashing. No actor-supplied permission,
+ * status, attempt, credentials or execution settings are accepted. */
+function agentDispatchInput(body: Record<string, unknown>) {
+  const action = body.action
+  if (action !== 'create' && action !== 'publish' && action !== 'assign') return reject(400, 'Invalid agent dispatch action')
+  const allowed = ['action','target','memberId','requestId', ...(action === 'create' ? ['title','description','prompt','project','checklist'] : ['id','ifVersion'])]
+  if (Object.keys(body).some(key => !allowed.includes(key))) return reject(400, 'Unexpected agent dispatch field')
+  const requestId = str(body, 'requestId', 100)
+  const target = body.target
+  if (target !== 'member' && target !== 'public') return reject(400, 'Explicit target member or public required')
+  if (target === 'public' && body.memberId !== undefined) return reject(400, 'Public pool dispatch must not specify a member')
+  const memberId = target === 'member' ? str(body, 'memberId', 200) : undefined
+  const common = { action, target, memberId, requestId }
+  if (action === 'create') {
+    if (!Array.isArray(body.checklist) || body.checklist.length > 30 || body.checklist.some(x => typeof x !== 'string')) return reject(400, 'Invalid checklist')
+    let checklist: string[]
+    try { checklist = checklistFromTexts(body.checklist as string[]).map(c => c.text) }
+    catch { return reject(400, 'Invalid checklist (at most 30 nonempty items, each up to 200 characters)') }
+    return { ...common, action, title: normalizeTitle(str(body,'title')), project: str(body,'project'),
+      description: optional(body,'description',16000), prompt: normalizePrompt(optional(body,'prompt',8000)), checklist } as const
+  }
+  if (typeof body.ifVersion !== 'number' || !Number.isSafeInteger(body.ifVersion) || body.ifVersion < 1) return reject(400, 'Read card and supply its ifVersion')
+  return { ...common, action, id: str(body,'id'), ifVersion: body.ifVersion } as const
 }
 function normalizeResult(body: Record<string, unknown>, c: TeamCard): TeamResult {
   const executionId = str(body, 'executionId', 200)
@@ -147,6 +175,55 @@ export class TeamAuthority {
       return c
     })
   }
+  /** Called ONLY by the Leader runtime's guarded local-agent entrypoint.
+   * This is deliberately not an admin action or a member HTTP operation.
+   * A durable receipt and the card change are committed in the same lock /
+   * rename, so a timeout/restart cannot duplicate a logical dispatch. */
+  async agentDispatch(sessionId: string, body: Record<string, unknown>): Promise<{ card: TeamCard; replayed: boolean }> {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) return reject(403, 'Leader agent session required')
+    const input = agentDispatchInput(body)
+    const requestKey = digest(input.requestId)
+    const inputHash = digest(JSON.stringify(input))
+    return editJson(this.file, initial, ledger => {
+      validateLedger(ledger)
+      const prior = ledger.agentDispatches?.[requestKey]
+      if (prior) {
+        if (prior.inputHash !== inputHash) return reject(409, 'Dispatch requestId already used for different input; do not overwrite or create a duplicate')
+        return { card: findCard(ledger, prior.cardId), replayed: true }
+      }
+      if (Object.keys(ledger.agentDispatches ?? {}).length >= 20000) return reject(409, 'Agent dispatch receipt limit reached')
+      const assignee = input.memberId === undefined ? undefined : findMember(ledger, input.memberId).id
+      let card: TeamCard
+      if (input.action === 'create') {
+        if (ledger.cards.length >= 5000) return reject(400, 'Team task limit reached')
+        const now = Date.now()
+        card = { id: 'team-agent-' + digest(ledger.serverId + ':' + input.requestId).slice(0,32),
+          title: input.title, description: input.description, prompt: input.prompt, project: input.project, checklist: input.checklist,
+          lane: assignee ?? 'public', assignee, status: 'todo', version: 1,
+          previousResults: [], comments: [], createdAt: now, updatedAt: now }
+        // The separate ID prefix cannot collide with GUI request-derived IDs.
+        if (ledger.cards.some(c => c.id === card.id)) return reject(409, 'Dispatch identity conflict; refresh before retrying')
+        ledger.cards.push(card)
+      } else {
+        card = findCard(ledger, input.id)
+        checkVersion(card, input)
+        if (!neverExecuted(card)) return reject(409, 'Agent cannot reassign or retry work with execution history')
+        if (input.action === 'publish' && card.status !== 'backlog') return reject(409, 'Only unpublished backlog may be published')
+        if (input.action === 'assign' && (card.status !== 'todo' || card.lane !== 'public')) return reject(409, 'Only a never-started public todo may be assigned')
+        if (card.lane !== 'public' && card.lane !== assignee) return reject(409, 'Private lane must retain its original member')
+        // Publishing/assigning an existing public card retains public visibility.
+        // Never silently turn an existing public task private or move a private one.
+        const changed = card.assignee !== assignee || card.status === 'backlog'
+        card.assignee = assignee
+        card.status = 'todo'
+        if (changed) bump(card)
+      }
+      ledger.agentDispatches ??= {}
+      ledger.agentDispatches[requestKey] = { cardId: card.id, inputHash, actorHash: digest(ledger.serverId + ':' + sessionId), at: Date.now() }
+      return { card, replayed: false }
+    })
+  }
+
   private comment(c: TeamCard, author: string, body: Record<string, unknown>): void {
     const id = str(body, 'requestId', 100)
     if (c.comments.some(x => x.id === id && x.author === author)) return

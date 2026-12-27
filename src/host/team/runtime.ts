@@ -58,6 +58,7 @@ export class TeamRuntime {
   private error?: string
   private disposed = false
   private polling = false
+  private readonly leaderListeners = new Set<(enabled: boolean) => void>()
   private ready: Promise<void>
   constructor(directory: string, private store: TaskStore, private execution: ExecutionService, private workspaces: WorkspaceFace, ready: Promise<unknown>) {
     this.file = join(directory, 'dsh-taskboard-team-client.json')
@@ -66,7 +67,10 @@ export class TeamRuntime {
       this.config = await readJson(this.file, initial)
       if (this.config.schema !== 1 || !['local','server','client'].includes(this.config.mode) || !Array.isArray(this.config.jobs)) throw new TeamError(500, 'Invalid team configuration')
       if (this.config.mode === 'server' && !this.disposed) {
-        try { this.server = await startTeamServer(this.authority, this.config.port) }
+        try {
+          this.server = await startTeamServer(this.authority, this.config.port)
+          this.server.once('close', () => this.notifyLeaderAvailability())
+        }
         catch { this.error = 'Team listener could not start; check port and re-save configuration' }
       }
       if (this.disposed) { this.server?.close(); return }
@@ -76,6 +80,7 @@ export class TeamRuntime {
         void this.serial(() => this.tick()).catch(() => {}).finally(() => { this.polling = false })
       }, 2500)
       this.timer.unref?.()
+      this.notifyLeaderAvailability()
     })
     void this.ready.catch(() => { this.error = 'Team configuration or listener unavailable' })
   }
@@ -83,6 +88,31 @@ export class TeamRuntime {
     const call = this.lane.then(async () => { if (this.disposed) throw new TeamError(503, 'Team service stopped'); await this.ready; return fn() })
     this.lane = call.catch(() => {})
     return call
+  }
+  /** Only a listening local Leader has access to the dedicated agent tools.
+   * The guard runs again inside the serial lane on every tool invocation:
+   * an already-dispatched tool definition cannot outlive role changes. */
+  private leaderAvailable(): boolean { return !this.disposed && this.config.mode === 'server' && this.server?.listening === true }
+  watchLeaderAvailability(listener: (enabled: boolean) => void): () => void {
+    this.leaderListeners.add(listener)
+    listener(this.leaderAvailable())
+    return () => { this.leaderListeners.delete(listener) }
+  }
+  private notifyLeaderAvailability(): void {
+    for (const listener of this.leaderListeners) {
+      try { listener(this.leaderAvailable()) }
+      catch { console.warn('[dsh-taskboard] Leader agent tool registration unavailable') }
+    }
+  }
+  private requireLeaderAgent(sessionId: string): void {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) throw new TeamError(403, 'Leader agent session required')
+    if (!this.leaderAvailable()) throw new TeamError(403, 'Leader agent tools require an active local Server mode')
+  }
+  leaderAgentState(sessionId: string): Promise<TeamState> {
+    return this.serial(async () => { this.requireLeaderAgent(sessionId); return this.authority.state() })
+  }
+  leaderAgentDispatch(sessionId: string, body: Record<string, unknown>): Promise<{ card: TeamCard; replayed: boolean }> {
+    return this.serial(async () => { this.requireLeaderAgent(sessionId); return this.authority.agentDispatch(sessionId, body) })
   }
   private async save(next: Config): Promise<void> { await atomicJson(this.file, next); this.config = next }
   private async patchJob(attempt: string, patch: Partial<Job>): Promise<void> {
@@ -137,7 +167,7 @@ export class TeamRuntime {
       if (!this.server || port !== this.config.port) {
         const server = await startTeamServer(this.authority, port)
         try { await this.save(next) } catch (err) { server.close(); throw err }
-        this.server?.close(); this.server = server; this.error = undefined; this.cache = undefined; return
+        this.server?.close(); this.server = server; server.once('close', () => this.notifyLeaderAvailability()); this.error = undefined; this.cache = undefined; return
       }
     }
     await this.save(next)
@@ -306,7 +336,10 @@ export class TeamRuntime {
   }
   request(action: string, body: Record<string, unknown> = {}): Promise<unknown> {
     return this.serial(async () => {
-      if (action === 'config') { await this.configure(body); return this.localState() }
+      if (action === 'config') {
+        try { await this.configure(body) } finally { this.notifyLeaderAvailability() }
+        return this.localState()
+      }
       if (action === 'state') return this.localState()
       if (action === 'detach') {
         if (this.config.mode !== 'client' || body.confirm !== true) throw new TeamError(400, 'Explicit client detach confirmation required')
@@ -352,5 +385,5 @@ export class TeamRuntime {
       throw new TeamError(403, 'Leader-only operation')
     })
   }
-  dispose(): void { this.disposed = true; if (this.timer) clearInterval(this.timer); this.server?.close(); this.server?.closeAllConnections() }
+  dispose(): void { this.disposed = true; this.notifyLeaderAvailability(); this.leaderListeners.clear(); if (this.timer) clearInterval(this.timer); this.server?.close(); this.server?.closeAllConnections() }
 }

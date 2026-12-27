@@ -22,6 +22,31 @@
 - Leader 面板支持按成员/公共池、状态、标题/项目/成员搜索，显示每个成员执行中和待验收卡片数量；最近 20 秒成功认证请求视为在线（仅当前服务进程所见，不是永久记录或执行状态保证）。成员可删除自动执行映射。
 - MVP 采用轮询和有界 HTTP/JSON；尚未实现单独团队附件上传、全文索引、独立团队导出、WebSocket/SSE 增量推送、统一远程 Diff/文件浏览、跨成员正在运行任务强制转移或 Leader Agent 派单工具。仅支持同一成员原目录续跑。测试覆盖 Linux 实际 DSH，未验证跨物理设备、Windows/macOS、HTTPS 部署；部署后请检查 TLS、防火墙和独立工作目录。
 
+## Leader Agent 自动派单
+
+仅当本机团队模式为 Server 且监听已成功启动，DSH 本地 Agent 工具列表及系统提示才加入下面四项能力；切回 Local/Client 模式立即撤下，旧工具引用也不能调用。不要在不可信的公共 Agent profile 启用 Leader Server。
+
+| 工具 | 功能 |
+|---|---|
+| `taskboard_team_members` | 查询成员 ID、在线提示、未撤销状态及 todo / in_progress / in_review 数量 |
+| `taskboard_team_list` | 轻量查询团队卡片，支持状态、成员、可见性、项目、关键词及分页；含草稿 |
+| `taskboard_team_get` | 按 ID 查看需求、Prompt、验收清单、当前报告及最近评论/历史（更早信息在人工面板查看） |
+| `taskboard_team_dispatch` | 创建并派发卡片、发布未执行草稿、指定未执行公共卡成员（版本校验） |
+
+在 Leader 的 DSH Agent 会话中明确说「将 app 项目的回归测试派给小李」或「根据当前成员在线状态和负载自动分配 app 项目的回归测试」。Agent 先查成员和已有卡片，明确目标及验收要求；在用户已委托选人的情况下，可自主选择非撤销成员并解释理由。成员本地 auto 映射及真实空闲状态决定是否自动执行，在线提示不能保证立即执行。公共池任务仍由成员原子认领，Leader Agent 不在成员电脑强制拉起执行。
+
+工具参数示例（`memberId` 必须使用查到的真实 ID）：
+
+```json
+{"action":"create","target":"member","memberId":"<member-id>","requestId":"regression-app-001","title":"回归测试","project":"app","description":"检查当前需求","prompt":"执行回归测试并报告结果","checklist":["自动测试通过","报告剩余风险"]}
+```
+
+新建成员卡为私有；将 `target` 改为 `public` 并去掉 `memberId` 则为未指派公共任务。已有卡片使用 `action=publish`（仅 backlog）或 `action=assign`（仅未执行 public todo），传入 `id`、`ifVersion`、`target`、必要的 `memberId` 和新的稳定 `requestId`，不要提交新建字段。既有公共卡即使指派成员也保持公开可见，私有卡不可换人或转入公共池。
+
+每个明确的逻辑派单使用一个稳定 `requestId`（1..100 字符）。同一 key + 同一归一化输入重试会返回原卡及 `replayed=true`，即使重启或响应丢失；同 key 不同内容拒绝。权威卡片和私有审计回执在同一写锁内落盘，回执仅服务端持有会话哈希、输入哈希、卡片 ID 和时间，不进入成员 API。回执最多 20000 条，达到上限后拒绝新的 Agent 派单，不静默丢弃旧回执。版本冲突先重新读取，只有确认需求未变且卡片仍可操作才进行新的版本化操作。
+
+Leader Agent 没有验收、退回、取消、成员/邀请凭证管理、替成员领卡或执行的工具。验收通过仍由人工操作；普通本地看板工具及团队镜像隔离规则保持不变。
+
 ## 测试
 
 ```sh
