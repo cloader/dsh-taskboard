@@ -150,7 +150,7 @@ export function TeamPanel({ onClose }: { onClose: () => void }) {
             {!view?.connected && (!view?.pairing || ['rejected','withdrawn','revoked'].includes(view.pairing.status)) && <><input placeholder={t('team.memberName')} value={pairName} onChange={e=>setPairName(e.target.value)}/><input placeholder={t('team.pairDevice')} value={pairDevice} onChange={e=>setPairDevice(e.target.value)}/>
               <button className={button} disabled={busy||!pin||!pairName.trim()||!pairDevice.trim()} onClick={()=>{if(window.confirm(t('team.confirmFingerprint')+'\n'+pin)) void act('pair-apply',{url,pin,name:pairName,device:pairDevice,confirm:true})}}>{t('team.apply')}</button></>}
             {view?.pairing && <div><small>{t('team.pairCode')}: {view.pairing.pairingCode} · {t(`team.pair.${view.pairing.status}`)}</small></div>}
-            {view?.mode==='client' && !view.state && view.pinned && (!view.pairing||view.pairing.status==='pending') && <button className={button} disabled={busy} onClick={()=>void act('pair-withdraw',{})}>{t('team.withdraw')}</button>}
+            {view?.mode==='client' && !view.state && view.pinned && (!view.pairing||view.pairing.status==='pending') && <><button className={button} disabled={busy} onClick={()=>void act('pair-withdraw',{})}>{t('team.withdraw')}</button><button className={button} disabled={busy} onClick={()=>{if(window.confirm(t('team.abandonWarning')))void act('pair-abandon',{confirm:true},()=>{setMode('local');setPin('');setUrl('')})}}>{t('team.abandon')}</button></>}
           </>}
           <button className={button} disabled={busy || !view} onClick={() => {
             if (mode==='client' && pin && pin!==view?.pinned && !window.confirm(t('team.confirmFingerprint')+'\n'+pin)) return

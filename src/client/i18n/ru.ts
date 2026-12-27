@@ -50,6 +50,8 @@ export const ru: TaskboardDict = {
   "team.client": "Member Client",
   "team.listen": "Порт сервера",
   "team.listenHost": "Адрес прослушивания (IPv4 / IPv6)",
+  "team.abandon": "Отказаться локально",
+  "team.abandonWarning": "Будет удалён только локальный секрет. Попросите лидера отклонить или отозвать старую заявку. Подтвердить?",
   "team.discoveryToggle": "Включить поиск в локальной сети (IPv4)",
   "team.fingerprint": "Отпечаток сертификата SHA-256",
   "team.discover": "Поиск команд в локальной сети",

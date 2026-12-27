@@ -52,6 +52,8 @@ export const zh = {
   "team.client": "成员 Client",
   "team.listen": "服务端口",
   "team.listenHost": "监听地址（IPv4 / IPv6）",
+  "team.abandon": "仅本机放弃申请",
+  "team.abandonWarning": "如果无法联系 Leader，仅清除本机申请凭证。请让 Leader 拒绝或撤销旧申请。确认？",
   "team.discoveryToggle": "启用局域网发现（IPv4）",
   "team.fingerprint": "证书 SHA-256 指纹",
   "team.discover": "发现局域网团队",

@@ -50,6 +50,8 @@ export const en: TaskboardDict = {
   "team.client": "Member Client",
   "team.listen": "Server port",
   "team.listenHost": "Listen address (IPv4 / IPv6)",
+  "team.abandon": "Abandon locally",
+  "team.abandonWarning": "This only clears the local pairing secret. Ask the Leader to reject or revoke the old request. Confirm?",
   "team.discoveryToggle": "Enable LAN discovery (IPv4)",
   "team.fingerprint": "Certificate SHA-256 fingerprint",
   "team.discover": "Discover LAN teams",

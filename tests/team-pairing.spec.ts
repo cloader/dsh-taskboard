@@ -70,6 +70,8 @@ it('persists pending admission through client restart; approval binds and connec
   try {
     const proof=await rt.request('pair-probe',{url}) as string
     await expect(rt.request('pair-apply',{url,pin:proof,name:'Alice',device:'Laptop'})).rejects.toMatchObject({status:400})
+    await expect(rt.request('pair-apply',{url,pin:'0'.repeat(64),name:'Alice',device:'Laptop',confirm:true})).rejects.toMatchObject({status:400})
+    expect((await rt.request('state') as TeamLocalState).mode).toBe('local')
     const pending=await rt.request('pair-apply',{url,pin:proof,name:'Alice',device:'Laptop',confirm:true}) as TeamLocalState
     expect(pending.pairing?.status).toBe('pending');expect(pending.state).toBeUndefined()
     rt.dispose();rt=create()

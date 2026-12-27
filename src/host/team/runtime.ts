@@ -158,6 +158,8 @@ export class TeamRuntime {
     if (body.confirm!==true) throw new TeamError(400,'Verify Leader fingerprint before applying')
     const url=checkUrl(body.url),pin=normalizePin(body.pin)
     if (!url.startsWith('https:')) throw new TeamError(400,'Pairing requires HTTPS')
+    // A typo must not persist an unusable pending config. Recheck before save.
+    if (await probeTeamPin(url)!==pin) throw new TeamError(400,'Team certificate fingerprint changed; verify with Leader')
     const name=body.name,device=body.device
     if (typeof name!=='string'||!name.trim()||name.length>64||typeof device!=='string'||!device.trim()||device.length>64) throw new TeamError(400,'Name and device required')
     if (this.config.pairRequest && (!this.config.pairing || this.config.pairing.status==='pending')) throw new TeamError(409,'Withdraw existing pairing request first')
@@ -581,6 +583,13 @@ export class TeamRuntime {
       if (action==='discover') return discover()
       if (action==='pair-probe') return probeTeamPin(checkUrl(body.url))
       if (action==='pair-apply') {await this.applyPair(body);return this.localState()}
+      if (action==='pair-abandon') {
+        if (!this.config.pairRequest || body.confirm!==true) throw new TeamError(400,'Explicit pending pairing abandonment required')
+        // Offline escape hatch: do not claim remote withdrawal. Leader must
+        // reject/revoke any orphan request; the local secret is discarded.
+        const next={...this.config,mode:'local' as const};delete next.pairing;delete next.pairRequest;delete next.pin;delete next.token;delete next.url;delete next.memberId;delete next.serverId
+        await this.save(next);await this.clearCache();this.error=undefined;return this.localState()
+      }
       if (action==='pair-withdraw') {
         if (!this.config.pairRequest) throw new TeamError(409,'No pending pairing')
         // Apply then withdraw same durable identity if initial reply was lost.
