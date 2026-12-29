@@ -1,4 +1,3 @@
-import type { BoardLedger } from '../shared/board-card.ts'
 import { archiveTaskSessions } from './archive-sessions.ts'
 import { assertNotReferenced, dependenciesEnabled, dependencyError, gateEnabled, referencingTasks, validateDependencies } from '../shared/dependencies.ts'
 import { applyHumanWaitingPatch } from '../shared/human-wait.ts'
@@ -57,7 +56,7 @@ import { removeMirror, repoMainPath } from './isolation.ts'
 import { createRepoScanner, type RepoScanner } from './repos.ts'
 import { createWorkspaceProbe, listWorkspaces, WorkspaceTimeout } from './workspace-probe.ts'
 import { activeHostLocale } from './locale.ts'
-import type { CatalogModelItem, CatalogPresetItem, MergeRepoResult, TaskTemplate } from '../shared/api.ts'
+import type { CatalogModelItem, CatalogPresetItem, MergeRepoResult, TaskTemplate, QueueSummary, SchedulerDiagnostics, ExecutionDiagnostics } from '../shared/api.ts'
 import type { TemplateStore } from './templates.ts'
 import { MAX_ASSET_BYTES, type AssetStore } from './assets.ts'
 import type { StorageCoordinator } from './storage.ts'
@@ -111,6 +110,7 @@ export interface TaskboardRoutesOptions {
   now: () => number
   /** Current scheduler concurrency limit, for queue observability only. */
   maxConcurrent?: () => number
+  queueRuntime?: () => SchedulerDiagnostics & ExecutionDiagnostics
   /** Drop every durable queue entry (board queue panel); absent → 501. */
   clearQueue?: () => Promise<number>
   /** Manual-run hook (the execution service); absent → 501. Options carry `reuseWorktree` (续跑). */
@@ -312,23 +312,12 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
   const subscribers = new Set<ServerResponse>()
   let heartbeat: NodeJS.Timeout | undefined
 
-  const queueSummary = (ledger: BoardLedger) => {
-    let depth = 0
-    let dispatching = 0
-    let oldestQueuedAt: number | undefined
-    for (const task of ledger.tasks) {
-      if (task.execution.queuedRunAt !== undefined) {
-        depth += 1
-        if (task.execution.queuedAt !== undefined && (oldestQueuedAt === undefined || task.execution.queuedAt < oldestQueuedAt)) oldestQueuedAt = task.execution.queuedAt
-      }
-      if (task.execution.dispatchingRunAt !== undefined) dispatching += 1
-    }
-    const now = options.now()
+  const queueSummary = (): QueueSummary => {
+    const { ledgerRunning, ...queue } = store.queueSnapshot(options.now())
     return {
-      depth,
-      dispatching,
-      ...(oldestQueuedAt === undefined ? {} : { oldestQueuedAt, oldestWaitMinutes: Math.max(0, Math.floor((now - oldestQueuedAt) / 60_000)) }),
+      ...queue,
       maxConcurrent: options.maxConcurrent?.() ?? 0,
+      ...(options.queueRuntime ? { runtime: { ...options.queueRuntime(), ledgerRunning } } : {}),
     }
   }
 
@@ -455,6 +444,11 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           return
         }
         await options.ready?.()
+        if (pathname === `${ROUTE_PREFIX}/queue`) {
+          await store.load()
+          json(res, { ok: true, value: queueSummary() })
+          return
+        }
         const assetMatch = pathname.match(ASSET_RE)
         if (assetMatch !== null) {
           const asset = await options.assets?.read(assetMatch[1]!)
@@ -486,7 +480,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
               tasks,
               doneCount,
               capabilities: { archiveSessions: typeof workspaces.archiveSession === 'function' },
-              queue: queueSummary(ledger),
+              queue: queueSummary(),
             },
           })
           return
@@ -503,7 +497,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         }
         if (pathname === `${ROUTE_PREFIX}/diagnostics`) {
           const ledger = store.snapshot()
-          const queue = queueSummary(ledger)
+          const queue = queueSummary()
           let staleRunning = 0
           for (const t of ledger.tasks) {
             for (const e of t.executions) if (e.outcome === 'running') staleRunning += 1
@@ -590,7 +584,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
         // Board settings (0.5.0): absent fields follow factory defaults.
         if (pathname === `${ROUTE_PREFIX}/settings`) {
           await store.load()
-          json(res, { ok: true, value: store.snapshot().settings ?? {} })
+          json(res, { ok: true, value: store.settingsSnapshot() ?? {} })
           return
         }
 
@@ -763,7 +757,7 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
             // The mapping lives in the board settings, so it merges into
             // them instead of replacing the whole object.
             const next = asBoardSettings({
-              ...options.store.snapshot().settings,
+              ...options.store.settingsSnapshot(),
               jiraTargets: body.jiraTargets,
               jiraTransitions: body.jiraTransitions
             })
@@ -838,21 +832,21 @@ export function registerTaskboardRoutes(ctx: Context, options: TaskboardRoutesOp
           if (execution.reuseSessionId !== undefined && !workspaces.sessionIds?.(workspaceId)?.includes(execution.reuseSessionId)) {
             throw new Error('Error: invalid_input: selected session is not available in this workspace')
           }
-          const settings = store.snapshot().settings
+          const settings = store.settingsSnapshot()
           const modelRaw = body.model === undefined ? settings?.defaultModel : body.model
           const model = modelRaw == null ? undefined : checkModel(modelRaw, options.modelProviders)
           const isolationRaw = str(body, 'isolation')
           // 0.5.0: an omitted isolation is MATERIALIZED from the board
           // setting (看板设置) at creation, so later setting changes never
           // rewrite existing tasks.
-          const isolation = isolationRaw === null ? defaultIsolationOf(store.snapshot().settings) : asIsolation(isolationRaw)
+          const isolation = isolationRaw === null ? defaultIsolationOf(settings) : asIsolation(isolationRaw)
           // Issue #98: an explicit task branch. Fail-soft — garbage input
           // falls back to the board naming preset (no override stored).
           const branchRaw = str(body, 'branch')
           const branchOverride = branchRaw === null ? undefined : sanitizeCustomBranchName(branchRaw)
           const presetId = body.presetId === undefined ? settings?.defaultPresetId : normalizePresetId(str(body, 'presetId'))
           const permissionRaw = str(body, 'permission')
-          const permission = permissionRaw === null ? defaultPermissionOf(store.snapshot().settings) : asPermission(permissionRaw)
+          const permission = permissionRaw === null ? defaultPermissionOf(settings) : asPermission(permissionRaw)
           let checklist: TaskRecord['checklist'] = undefined
           if (body.checklist !== undefined) {
             if (!Array.isArray(body.checklist) || body.checklist.some(c => typeof c !== 'string')) {

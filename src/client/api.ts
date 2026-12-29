@@ -14,6 +14,7 @@ import type {
   DeleteTaskBody,
   DiagnosticsResponse,
   QueueClearResponse,
+  QueueSummary,
   DiffResponse,
   ImportCommitResponse,
   ImportPreviewResponse,
@@ -144,6 +145,7 @@ export interface TaskboardClient {
   diagnostics(): Promise<DiagnosticsResponse>
   /** Drop every durable queue entry (board queue panel). */
   clearQueue(): Promise<QueueClearResponse>
+  queue(): Promise<QueueSummary>
   /** Clean up one orphan worktree directory (task no longer in the ledger). */
   worktreeCleanup(workspaceId: string, taskId: string): Promise<{ cleaned: true; path: string }>
   /** Diff view: one execution's commit or changed path (read-only, capped). */
@@ -200,6 +202,7 @@ export function createClient(): TaskboardClient {
     mergeBranch: id => post(`/dsh-taskboard/tasks/${encodeURIComponent(id)}/merge`, {}),
     worktreeRemove: (id, body) => post(`/dsh-taskboard/tasks/${encodeURIComponent(id)}/worktree-remove`, body),
     diagnostics: () => get<DiagnosticsResponse>('/dsh-taskboard/diagnostics'),
+    queue: () => get<QueueSummary>('/dsh-taskboard/queue'),
     clearQueue: () => post<QueueClearResponse>('/dsh-taskboard/queue/clear', {}),
     worktreeCleanup: (workspaceId, taskId) => post('/dsh-taskboard/worktree-cleanup', { workspaceId, taskId }),
     diff: (taskId, query) => {

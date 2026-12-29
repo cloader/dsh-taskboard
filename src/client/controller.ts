@@ -90,6 +90,7 @@ export interface ControllerState {
   queueOpen: boolean
   /** Latest queue summary (refreshed on every state fetch). */
   queue?: QueueSummary
+  queueStale?: boolean
   /** Task templates (0.4.0), lazy-loaded when the new-task menu opens. */
   templates: TaskTemplate[]
   /** Template manager modal visible. */
@@ -782,8 +783,25 @@ export class BoardController {
 
   /** Open the execution-queue popup (in-progress column chip). */
   openQueuePanel(): void {
-    this.setState({ queueOpen: true })
-    void this.refresh()
+    this.setState({ queueOpen: true, queueStale: false })
+  }
+
+  /** Poll only while the popup is mounted, even if no ledger events arrive. */
+  watchQueue(): () => void {
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      if (stopped || this.disposed) return
+      try {
+        const queue = await this.client.queue()
+        if (!stopped && !this.disposed) this.setState({ queue, queueStale: false })
+      } catch {
+        if (!stopped && !this.disposed) this.setState({ queueStale: true })
+      }
+      if (!stopped && !this.disposed) timer = setTimeout(poll, 5_000)
+    }
+    void poll()
+    return () => { stopped = true; clearTimeout(timer) }
   }
 
   /** Close the execution-queue popup. */

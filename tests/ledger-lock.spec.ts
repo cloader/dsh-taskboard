@@ -78,6 +78,24 @@ describe('ledger crash recovery (#53)', () => {
     } finally { probe.mockRestore() }
   })
 
+  it('warns about long waits at most once per minute without releasing a live lock', async () => {
+    const file = await fixture()
+    const token = `${process.pid}:1:active`
+    await writeFile(`${file}.lock`, token)
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let now = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => { now += 5000; return now })
+    try {
+      await expect(withLedgerWriteLock(file, async () => {}, { timeoutMs: 80_000, retryMs: 1 })).rejects.toThrow('timed out')
+      expect(log).toHaveBeenCalledTimes(2)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('ledger write lock'), { waitMs: 10_000 })
+      expect(await readFile(`${file}.lock`, 'utf8')).toBe(token)
+    } finally {
+      clock.mockRestore()
+      log.mockRestore()
+    }
+  })
+
   it('serializes competing writers after orphan recovery', async () => {
     const file = await fixture()
     const child = spawn(process.execPath, ['-e', 'process.exit(0)'])

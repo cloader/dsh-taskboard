@@ -153,6 +153,8 @@ const storeFace = {
   load: () => store.load(),
   assetReferences: () => store.assetReferences(),
   snapshot: () => store.snapshot(),
+  settingsSnapshot: () => store.settingsSnapshot(),
+  queueSnapshot: (now: number) => store.queueSnapshot(now),
   boardSnapshot: () => store.boardSnapshot(),
   get: (id: string) => store.get(id),
   subscribe: (fn: (change: LedgerChange) => void) => {
@@ -202,6 +204,11 @@ beforeAll(async () => {
     commentRun: async id => { commentRunCalls.push(id); return commentRunImpl(id) },
     cancel: async id => { cancelCalls.push(id); return { ok: true, executionId: 'e-x' } },
     clearQueue: () => clearQueueImpl(),
+    maxConcurrent: () => 40,
+    queueRuntime: () => ({
+      phase: 'session', phaseMs: 32000, dispatched: 1, reservationMisses: 0,
+      inFlight: 2, starting: 1, settling: 1, exhausted: 0, oldestSettlementMs: 123,
+    }),
     modelProviders: () => ['prov-a'],
     git: gitFace,
     scanner: scannerFace,
@@ -371,7 +378,27 @@ describe('taskboard routes', () => {
     expect(body.ok).toBe(true)
     expect(body.value.tasks).toEqual([])
     expect(body.value.doneCount).toBe(0)
-    expect(body.value.queue).toEqual({ depth: 0, dispatching: 0, maxConcurrent: 0 })
+    expect(body.value.queue).toMatchObject({ depth: 0, dispatching: 0, maxConcurrent: 40, runtime: { ledgerRunning: 0 } })
+  })
+
+  it('GET /queue samples the full execution gate without copying task contents or waiting on the write lane', async () => {
+    await post('/dsh-taskboard/tasks', { title: 'private title', workspaceId: 'ws-a', urgency: 'normal' })
+    await store.mutate('task-updated', ledger => {
+      const t = ledger.tasks[0]!
+      t.execution = { mode: 'scheduled', queuedRunAt: 1, queuedAt: 1 }
+      t.executions.push({ id: 'run-private', outcome: 'running', startedAt: 1, trigger: 'manual' })
+      return [t]
+    })
+    const snapshots = vi.spyOn(store, 'snapshot')
+    const reads = vi.spyOn(store, 'read')
+    const res = await fetch(`${base}/dsh-taskboard/queue`)
+    expect(res.status).toBe(200)
+    const { value } = await res.json()
+    expect(value).toMatchObject({ depth: 1, dispatching: 0, maxConcurrent: 40, oldestQueuedAt: 1,
+      runtime: { ledgerRunning: 1, inFlight: 2, settling: 1, starting: 1, phase: 'session', phaseMs: 32000 } })
+    expect(JSON.stringify(value)).not.toContain('private')
+    expect(snapshots).not.toHaveBeenCalled()
+    expect(reads).not.toHaveBeenCalled()
   })
 
   it('serves opt-in lightweight board state without changing export or detail', async () => {

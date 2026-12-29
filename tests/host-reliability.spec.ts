@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExecutionService, type AgentsFace, type ExecutionDeps, type EventsFace } from '../src/host/execution.ts'
 import { ExternalSessionSyncService } from '../src/host/session-sync.ts'
+import { SchedulerService } from '../src/host/scheduler.ts'
 import { TaskStore } from '../src/host/store.ts'
 import type { TaskRecord } from '../src/shared/protocol.ts'
 import { waitFor } from './wait-for.ts'
@@ -181,6 +182,59 @@ async function fixture(delays: readonly number[] = [40, 40], seed = task()) {
   }
 }
 
+describe('scheduled dispatch observability (#138)', () => {
+  it('reports a stalled session start, then consumes its reservation without a redundant write', async () => {
+    const seed = task()
+    seed.execution = { mode: 'scheduled', queuedRunAt: 123, queuedAt: 124 }
+    const f = await fixture([], seed)
+    await f.store.mutate('settings-updated', ledger => { ledger.settings = { maxConcurrent: 40 }; return [] })
+    const snapshots = vi.spyOn(f.store, 'snapshot')
+    const maxConcurrent = () => f.store.settingsSnapshot()!.maxConcurrent!
+    f.deps.maxConcurrent = maxConcurrent
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const create = f.deps.agents.create
+    f.deps.agents.create = async args => { await blocked; return create(args) }
+    let now = 1000
+    const scheduler = new SchedulerService({ store: f.store, execution: f.service, now: () => now, maxConcurrent })
+    f.write.mockClear()
+    const pass = scheduler.tick()
+    await waitFor(() => scheduler.diagnostics().phase === 'session')
+    now += 45_000
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'session', phaseMs: 45_000, taskId: seed.id })
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 0, starting: 1, settling: 0 })
+    expect(f.store.queueSnapshot(now)).toMatchObject({ ledgerRunning: 1, depth: 0, dispatching: 0 })
+    release()
+    await pass
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'idle', dispatched: 1, lastDispatchAt: now })
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 1, starting: 0 })
+    expect(f.store.get(seed.id)?.execution.lastTriggeredAt).toBe(123)
+    expect(f.write.mock.calls.map(([kind]) => kind)).toEqual(['task-updated', 'execution-recorded', 'execution-recorded'])
+    expect(snapshots.mock.calls.length).toBeLessThanOrEqual(2)
+    f.finish()
+    await f.done('succeeded')
+  })
+
+  it('restores FIFO on ledger capacity and skips redundant reservations on the remaining cards', async () => {
+    const f = await fixture()
+    f.deps.maxConcurrent = 1
+    const cards = ['queued-1', 'queued-2'].map(id => ({ ...task(id), execution: { mode: 'scheduled' as const, queuedRunAt: 123, queuedAt: 124 } }))
+    await f.store.mutate('task-created', ledger => {
+      ledger.tasks[0]!.executions.push({ id: 'other', outcome: 'running', startedAt: 1, trigger: 'manual' })
+      ledger.tasks.push(...cards)
+      return cards
+    })
+    const scheduler = new SchedulerService({ store: f.store, execution: f.service, now: () => 1000, maxConcurrent: 1, dispatchIntervalMs: 0 })
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    f.write.mockClear()
+    await scheduler.tick()
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'blocked', capacityGate: 'ledger', dispatched: 0 })
+    expect(f.store.queueSnapshot(1000)).toMatchObject({ depth: 2, dispatching: 0, ledgerRunning: 1 })
+    expect(f.write).toHaveBeenCalledTimes(3)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('ledger capacity'), expect.anything())
+  })
+})
+
 describe('durable execution settlement (#74)', () => {
   it.each(['fresh', 'adopted'] as const)('%s execution keeps its reservation until the retry commits', async mode => {
     const f = await fixture([200])
@@ -332,6 +386,8 @@ describe('durable execution settlement (#74)', () => {
     f.finish()
     await waitFor(() => f.log.mock.calls.some(call => String(call[0]).includes('exhausted')))
     expect(f.attempts()).toBe(3)
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 1, settling: 1, exhausted: 1 })
+    expect(f.store.queueSnapshot(1000).ledgerRunning).toBe(1)
     expect(f.service.inFlight()).toBe(1)
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(f.attempts()).toBe(3)
@@ -339,6 +395,7 @@ describe('durable execution settlement (#74)', () => {
     expect(await f.service.cancel('t-reliable')).toMatchObject({ ok: true })
     expect(f.service.inFlight()).toBe(0)
     expect(f.store.get('t-reliable')!.executions[0]!.outcome).toBe('cancelled')
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 0, settling: 0, exhausted: 0 })
   })
 
   it('disposes retry timers so a replacement service owns the final write', async () => {

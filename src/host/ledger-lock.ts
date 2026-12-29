@@ -83,7 +83,9 @@ export async function withLedgerWriteLock<T>(file: string, run: () => Promise<T>
   const lock = file + '.lock'
   const token = process.pid + ':' + Date.now() + ':' + Math.random().toString(36).slice(2)
   const owner = join(lock, 'owner-' + token.replaceAll(':', '-'))
-  const deadline = Date.now() + (options.timeoutMs ?? LOCK_TIMEOUT_MS)
+  const started = Date.now()
+  const deadline = started + (options.timeoutMs ?? LOCK_TIMEOUT_MS)
+  let nextWarning = started + 10_000
   await mkdir(dirname(file), { recursive: true })
   for (;;) {
     let acquired = false
@@ -108,7 +110,12 @@ export async function withLedgerWriteLock<T>(file: string, run: () => Promise<T>
       // not enter a replacement owner's critical section.
       release(lock, owner)
     }
-    if (Date.now() >= deadline) throw new LedgerLockTimeoutError(file)
+    const now = Date.now()
+    if (now >= nextWarning) {
+      console.warn('[dsh-taskboard] waiting for ledger write lock', { waitMs: now - started })
+      nextWarning = now + 60_000
+    }
+    if (now >= deadline) throw new LedgerLockTimeoutError(file)
     await new Promise<void>(resolve => setTimeout(resolve, options.retryMs ?? 25))
   }
 }

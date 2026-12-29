@@ -49,6 +49,8 @@ function installLiveStore(next: InstanceType<typeof TaskStore>): void {
 const storeFace = {
   load: () => store.load(),
   snapshot: () => store.snapshot(),
+  settingsSnapshot: () => store.settingsSnapshot(),
+  queueSnapshot: (now: number) => store.queueSnapshot(now),
   get: (id: string) => store.get(id),
   subscribe: (fn: (change: LedgerChange) => void) => {
     const unsub = store.subscribe(fn)

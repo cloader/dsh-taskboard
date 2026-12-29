@@ -1135,7 +1135,12 @@ color: var(--dsw-alias-state-business-primary, #3e63dd);
 .dsh-atb-queuechip[data-bad="true"] { background: rgba(217,130,43,.18); color: #d9822b; }
 .dsh-atb-queuechip:hover { filter: brightness(1.1); }
 
-  .dsh-atb-queuepanel { width: 480px; max-width: 92vw; }
+  .dsh-atb-queuepanel { width: 540px; max-width: 92vw; }
+  .dsh-atb-queuepanel .dsh-atb-diag-grid { grid-template-columns: repeat(auto-fit, minmax(min(102px, 100%), 1fr)); text-align: center; }
+  .dsh-atb-queue-status { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px 12px; font-size: 13px; }
+  .dsh-atb-queue-status dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+  .dsh-atb-queuepanel small { color: var(--dsw-alias-label-secondary, gray); }
+  .dsh-atb-queuepanel [role="alert"] { color: var(--dsw-alias-state-error-primary, #e5484d); }
   .dsh-atb-queuepanel-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
   .dsh-atb-queuepanel-actions .dsh-atb-btn[data-armed="true"] {
     background: rgba(200,49,49,.85); color: #fff; border-color: transparent;

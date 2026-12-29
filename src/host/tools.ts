@@ -637,19 +637,20 @@ export function registerTaskboardTools(ctx: ToolContextFace, deps: ToolDeps): Ar
           throw new ToolError(ERR.invalidTransition, 'a new task must start as backlog or todo (in_progress requires claiming the task)')
         }
         const execution = normalizeExecution(args.execution ?? {}, deps.now())
-        const modelRaw = args.model ?? store.snapshot().settings?.defaultModel
+        const settings = store.settingsSnapshot()
+        const modelRaw = args.model ?? settings?.defaultModel
         const model = modelRaw !== undefined ? checkModel(deps, modelRaw) : undefined
         // 0.5.0: an omitted isolation is MATERIALIZED from the board setting
         // (看板设置) at creation, so later setting changes never rewrite
         // existing tasks.
-        const isolation = args.isolation === undefined ? defaultIsolationOf(store.snapshot().settings) : asIsolation(args.isolation)
+        const isolation = args.isolation === undefined ? defaultIsolationOf(settings) : asIsolation(args.isolation)
         // Issue #98: explicit task branch. Fail-soft — garbage/empty input
         // stores no override (the board naming preset applies at first run).
         const branchOverride = args.branch === undefined ? undefined : sanitizeCustomBranchName(args.branch)
         // Match the GUI create route: freeze the current board default onto
         // the task so later settings changes do not silently alter a schedule.
-        const permission = args.permission === undefined ? defaultPermissionOf(store.snapshot().settings) : asPermission(args.permission)
-        const presetId = args.presetId === undefined ? store.snapshot().settings?.defaultPresetId : args.presetId.trim() || undefined
+        const permission = args.permission === undefined ? defaultPermissionOf(settings) : asPermission(args.permission)
+        const presetId = args.presetId === undefined ? settings?.defaultPresetId : args.presetId.trim() || undefined
         // T9: match the GUI create route — trim and drop blank lines instead
         // of failing the whole call over one empty string.
         const checklistTexts = args.checklist?.map(c => c.trim()).filter(c => c.length > 0)

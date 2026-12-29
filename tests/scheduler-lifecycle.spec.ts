@@ -128,6 +128,7 @@ afterEach(() => {
   scheduler?.dispose()
   scheduler = undefined as unknown as SchedulerService
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 afterAll(async () => {
@@ -135,6 +136,80 @@ afterAll(async () => {
 })
 
 describe('SchedulerService lifecycle', () => {
+  it('warns independently of a hung dispatch, rate limits per reason and clears its watchdog', async () => {
+    store = await seed([scheduledTask('held', { mode: 'scheduled', queuedRunAt: T0, queuedAt: T0 })])
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    scheduler = new SchedulerService({ store, now: Date.now, execution: {
+      inFlight: () => 0,
+      diagnostics: () => ({ inFlight: 0, starting: 1, settling: 0, exhausted: 0, oldestSettlementMs: 0 }),
+      run: async (_, __, options) => {
+        options?.onPhase?.('session')
+        await pending
+        return { ok: true, executionId: 'e', sessionId: 's' }
+      },
+    } })
+    scheduler.start()
+    const pass = scheduler.tick()
+    expect(await waitFor(() => scheduler.diagnostics().phase === 'session')).toBe(true)
+    await vi.advanceTimersByTimeAsync(89_000)
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('slow scheduler phase'), expect.objectContaining({ phase: 'session', taskId: 'held' }))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(log).toHaveBeenCalledTimes(2)
+    release()
+    await pass
+    expect(store.get('held')!.execution.dispatchingRunAt).toBeUndefined()
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'idle', dispatched: 1 })
+    scheduler.dispose()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps alerting after settlement retries run out and stops on recovery', async () => {
+    store = await seed([])
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let pending = 1
+    scheduler = new SchedulerService({ store, now: Date.now, execution: {
+      inFlight: () => pending, run: vi.fn(),
+      diagnostics: () => ({ inFlight: pending, starting: 0, settling: pending, exhausted: pending, oldestSettlementMs: 0 }),
+    } })
+    scheduler.start()
+    await vi.advanceTimersByTimeAsync(3000)
+    await scheduler.tick()
+    await vi.advanceTimersByTimeAsync(57_000)
+    await scheduler.tick()
+    expect(log).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(log).toHaveBeenCalledTimes(2)
+    pending = 0
+    await vi.advanceTimersByTimeAsync(60_000)
+    await scheduler.tick()
+    expect(log).toHaveBeenCalledTimes(2)
+  })
+
+  it('distinguishes local capacity from a changed reservation and deduplicates warnings', async () => {
+    store = await seed([scheduledTask('held', { mode: 'scheduled', queuedRunAt: T0, queuedAt: T0 })])
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let full = true
+    const run = vi.fn()
+    scheduler = new SchedulerService({ store, now: Date.now, maxConcurrent: 1, execution: { inFlight: () => full ? 1 : 0, run } })
+    await scheduler.tick()
+    await scheduler.tick()
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'blocked', capacityGate: 'memory' })
+    full = false
+    const mutate = store.mutate.bind(store)
+    vi.spyOn(store, 'mutate').mockImplementationOnce((kind, fn) => mutate(kind, ledger => {
+      ledger.tasks[0]!.status = 'done'
+      return fn(ledger)
+    }))
+    await scheduler.tick()
+    expect(run).not.toHaveBeenCalled()
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'idle', reservationMisses: 1 })
+    expect(log).toHaveBeenCalledTimes(2)
+  })
+
   it('spends a dependency-blocked one-shot and records the reason without retrying', async () => {
     store = await seed([scheduledTask('t-once', { mode: 'scheduled', runAt: T0, nextRunAt: T0 })])
     let calls = 0

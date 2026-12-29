@@ -150,6 +150,60 @@ describe('client half', () => {
     expect(css).toContain('.dsh-atb-toolbar { padding-right: 62px; }')
   })
 
+  it('refreshes only the queue while open, retaining the last sample on network errors', async () => {
+    const { BoardController } = await import('../src/client/controller.ts')
+    const queue = vi.fn().mockResolvedValueOnce({ depth: 3 }).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ depth: 1 })
+    const controller = new BoardController({ queue } as never)
+    vi.useFakeTimers()
+    const stop = controller.watchQueue()
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().queue?.depth).toBe(3)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(controller.getSnapshot()).toMatchObject({ queue: { depth: 3 }, queueStale: true })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(controller.getSnapshot()).toMatchObject({ queue: { depth: 1 }, queueStale: false })
+      stop()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(queue).toHaveBeenCalledTimes(3)
+    } finally {
+      stop()
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows live queue counters and a slow startup without a full board refresh', async () => {
+    const React = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { BoardController } = await import('../src/client/controller.ts')
+    const { TaskBoard } = await import('../src/client/board/TaskBoard.tsx')
+    const queue = vi.fn(async () => ({ depth: 35, maxConcurrent: 40, dispatching: 0,
+      runtime: { inFlight: 11, ledgerRunning: 13, starting: 2, settling: 1, exhausted: 1,
+        oldestSettlementMs: 67000, taskId: 't-stalled', phase: 'session', phaseMs: 45000, dispatched: 3, reservationMisses: 0 } }))
+    const state = vi.fn(async () => ({ schemaVersion: 1, revision: 1, tasks: [] }))
+    const controller = new BoardController({ queue, state, workspaces: async () => [], stream: () => () => {} } as never)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    try {
+      controller.start()
+      root.render(React.createElement(TaskBoard, { controller }))
+      await waitFor(() => controller.getSnapshot().ledger.revision === 1)
+      controller.openQueuePanel()
+      await waitFor(() => host.querySelector('.dsh-atb-queue-status') !== null)
+      const panel = host.querySelector('.dsh-atb-queuepanel')!
+      expect(panel.textContent).toContain('11 / 40')
+      expect(panel.textContent).toContain('t-stalled')
+      expect(panel.textContent).toContain('45s')
+      expect(panel.textContent).toContain('67s')
+      expect(queue).toHaveBeenCalledTimes(1)
+      expect(state).toHaveBeenCalledTimes(1)
+    } finally {
+      root.unmount()
+      controller.dispose()
+    }
+  })
+
   it('board columns wear status dots before their labels', async () => {
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('EventSource', EventSourceMock as unknown as typeof EventSource)

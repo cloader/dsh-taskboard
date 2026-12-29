@@ -109,10 +109,10 @@ export function apply(ctx: Context): void {
   const now = () => Date.now()
   // Global execution concurrency cap (DSH_TASKBOARD_MAX_CONCURRENT overrides).
   const deploymentMaxConcurrent = Math.max(1, Number.parseInt(process.env.DSH_TASKBOARD_MAX_CONCURRENT ?? '', 10) || DEFAULT_MAX_CONCURRENT)
-  const maxConcurrent = () => maxConcurrentOf(store.snapshot().settings, deploymentMaxConcurrent)
-  const skipAfterMs = () => scheduleMissedAfterMinutesOf(store.snapshot().settings) * 60_000
-  const queueMaxAgeMs = () => queueMaxAgeMinutesOf(store.snapshot().settings) * 60_000
-  const dispatchIntervalMs = () => dispatchIntervalMsOf(store.snapshot().settings)
+  const maxConcurrent = () => maxConcurrentOf(store.settingsSnapshot(), deploymentMaxConcurrent)
+  const skipAfterMs = () => scheduleMissedAfterMinutesOf(store.settingsSnapshot()) * 60_000
+  const queueMaxAgeMs = () => queueMaxAgeMinutesOf(store.settingsSnapshot()) * 60_000
+  const dispatchIntervalMs = () => dispatchIntervalMsOf(store.settingsSnapshot())
 
   // Agent workflow protocol (claim discipline, retry rules, done-gate).
   const disposeSection = ctx.systemPrompt.section({
@@ -153,8 +153,8 @@ export function apply(ctx: Context): void {
   // the same way. Both run outside the ledger's write lock — the network
   // round trip must not hold it.
   const jiraClient = async (): Promise<JiraClient | undefined> => jiraConnection.client()
-  const jiraTargets = (): JiraTargets => store.snapshot().settings?.jiraTargets ?? {}
-  const jiraTransitions = (): JiraTransitionMap => store.snapshot().settings?.jiraTransitions ?? {}
+  const jiraTargets = (): JiraTargets => store.settingsSnapshot()?.jiraTargets ?? {}
+  const jiraTransitions = (): JiraTransitionMap => store.settingsSnapshot()?.jiraTransitions ?? {}
   const jiraDeps: JiraOrchestrationDeps = {
     client: jiraClient,
     targets: jiraTargets,
@@ -493,6 +493,7 @@ export function apply(ctx: Context): void {
           workspaces: workspaceFace(wsCtx.workspaceRegistry),
           now,
           maxConcurrent,
+          queueRuntime: () => ({ ...execution.diagnostics(), ...scheduler.diagnostics() }),
           clearQueue: () => scheduler.clearQueue(),
           run: (taskId: string, runOptions?: { reuseWorktree?: boolean }) => execution.run(taskId, 'manual', runOptions),
           commentRun: (taskId: string) => execution.deliverComments(taskId),

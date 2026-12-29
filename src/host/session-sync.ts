@@ -430,9 +430,8 @@ export class ExternalSessionSyncService {
       return
     }
 
-    // 4. Check if external session sync is enabled in board settings
-    const snapshot = this.deps.store.snapshot()
-    if (!defaultSyncExternalSessionsOf(snapshot.settings)) return
+    // This runs for every external event, including token streams.
+    if (!defaultSyncExternalSessionsOf(this.deps.store.settingsSnapshot())) return
 
     const now = this.deps.now()
 

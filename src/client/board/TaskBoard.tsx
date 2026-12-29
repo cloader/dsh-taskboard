@@ -10,6 +10,7 @@ import type { TaskStatus, Urgency } from '../../shared/protocol.ts'
 import { MAIN_STATUSES, canTransition, completedDisplayLimitOf } from '../../shared/protocol.ts'
 import { PLUGIN_VERSION } from '../../shared/version.ts'
 import { COLUMN_KEYS, URGENCY_KEYS } from './labels.ts'
+import type { TaskboardDict } from '../i18n/zh.ts'
 import { useT } from '../i18n/runtime.ts'
 import { localizeBuiltinName, localizeBuiltinTask } from '../i18n/templates.ts'
 import { categoryLabel, groupTemplatesByCategory } from '../template-categories.ts'
@@ -661,6 +662,11 @@ function QueuePanel({ controller, onAlert }: { controller: BoardController; onAl
   const [busy, setBusy] = useState(false)
   const depth = queue?.depth ?? 0
   const wait = queue?.oldestWaitMinutes
+  useEffect(() => controller.watchQueue(), [controller])
+  const runtime = queue?.runtime
+  const task = runtime?.taskId && state.ledger.tasks.find(item => item.id === runtime.taskId)
+  const phaseKey: keyof TaskboardDict = runtime?.capacityGate && runtime.phase === 'blocked'
+    ? `queue.${runtime.capacityGate}` : `queue.phase.${runtime?.phase ?? 'idle'}`
   const clear = async (): Promise<void> => {
     if (!armed) { setArmed(true); return }
     setBusy(true)
@@ -686,7 +692,25 @@ function QueuePanel({ controller, onAlert }: { controller: BoardController; onAl
           <div className="dsh-atb-diag-grid">
             <div className="dsh-atb-diag-item" data-bad={depth > 0 ? 'true' : undefined}><b>{depth}</b><span>{t('queue.depth')}</span></div>
             <div className="dsh-atb-diag-item" data-bad={wait !== undefined && wait > 5 ? 'true' : undefined}><b>{wait ?? 0}m</b><span>{t('queue.wait')}</span></div>
+            {runtime && <>
+              <div className="dsh-atb-diag-item" data-bad={runtime.inFlight >= queue.maxConcurrent}><b>{runtime.inFlight} / {queue.maxConcurrent}</b><span>{t('queue.usage')}</span></div>
+              <div className="dsh-atb-diag-item" data-bad={runtime.ledgerRunning >= queue.maxConcurrent}><b>{runtime.ledgerRunning}</b><span>{t('queue.running')}</span></div>
+              <div className="dsh-atb-diag-item"><b>{runtime.starting}</b><span>{t('queue.starting')}</span></div>
+              <div className="dsh-atb-diag-item"><b>{runtime.settling}</b><span>{t('queue.settling')}</span></div>
+              <div className="dsh-atb-diag-item" data-bad={runtime.exhausted > 0}><b>{runtime.exhausted}</b><span>{t('queue.exhausted')}</span></div>
+              <div className="dsh-atb-diag-item" data-bad={runtime.oldestSettlementMs >= 60_000}><b>{Math.floor(runtime.oldestSettlementMs / 1000)}s</b><span>{t('queue.oldest')}</span></div>
+            </>}
           </div>
+          {runtime && <>
+            <dl className="dsh-atb-queue-status">
+              <dt>{t('queue.phase')}</dt><dd>{t(phaseKey)}{runtime.phase !== 'idle' && ` · ${Math.floor(runtime.phaseMs / 1000)}s`}</dd>
+              {runtime.taskId && <><dt>{t('queue.current')}</dt><dd title={runtime.taskId}>{task ? task.title : runtime.taskId}</dd></>}
+              <dt>{t('queue.last')}</dt><dd>{fmtTime(runtime.lastDispatchAt) || '—'}</dd>
+              <dt>{t('queue.pass')}</dt><dd>{runtime.dispatched} / {runtime.reservationMisses}</dd>
+            </dl>
+            <small>{t('queue.hint')}</small>
+          </>}
+          {state.queueStale && <div role="alert">{t('queue.stale')}</div>}
           <div className="dsh-atb-queuepanel-actions">
             <button
               type="button"

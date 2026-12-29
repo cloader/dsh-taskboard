@@ -222,6 +222,12 @@ Refresh the page. Still nothing? Confirm the plugin is installed in the current 
 **Where is task data stored? How do I back it up?**
 See [Configuration & Data](#configuration--data). "⬇ JSON" exports and restores the ledger; image attachments also require a backup of the `dsh-taskboard-assets/` folder.
 
+**Why are tasks queued when the In Progress column is below the concurrency limit?**
+
+Click the queue count in the In Progress column. The panel refreshes every five seconds. Local usage includes executions awaiting settlement. The ledger counts running records across all projects, including sessions still starting. Either limit can pause dispatch. If both counts are low, check the current task, phase, elapsed time and last successful dispatch. When retries are exhausted, check host logs, free disk space and write permissions.
+
+`dispatchIntervalMs` sets the minimum interval between dispatches. Session startup and ledger I/O also affect throughput. With `queueMaxAgeMinutes: 0`, queued windows remain eligible indefinitely. A positive value skips expired windows and records a system comment.
+
 **Do scheduled tasks still fire when the browser is closed?**
 Yes. Scheduling lives in the host process and is browser-independent; missed windows are skipped, not replayed.
 

@@ -285,6 +285,36 @@ export class TaskStore {
     return deepFreeze(structuredClone(this.ledger))
   }
 
+  /** Reading a setting must never copy task bodies, comments or execution histories. */
+  settingsSnapshot(): TaskLedger['settings'] {
+    this.assertReadable()
+    return deepFreeze(structuredClone(this.ledger.settings))
+  }
+
+  /** Sample the last committed state without joining a blocked write queue. */
+  queueSnapshot(now: number) {
+    this.assertReadable()
+    let depth = 0
+    let dispatching = 0
+    let ledgerRunning = 0
+    let oldestQueuedAt: number | undefined
+    for (const task of this.ledger.tasks) {
+      // The execution gate counts the entire ledger, including team executions.
+      for (const execution of task.executions) if (execution.outcome === 'running') ledgerRunning++
+      if (task.teamProjection) continue
+      const { queuedRunAt, queuedAt, dispatchingRunAt } = task.execution
+      if (queuedRunAt !== undefined) {
+        depth++
+        if (queuedAt !== undefined && (oldestQueuedAt === undefined || queuedAt < oldestQueuedAt)) oldestQueuedAt = queuedAt
+      }
+      if (dispatchingRunAt !== undefined) dispatching++
+    }
+    return {
+      depth, dispatching, ledgerRunning,
+      ...(oldestQueuedAt === undefined ? {} : { oldestQueuedAt, oldestWaitMinutes: Math.max(0, Math.floor((now - oldestQueuedAt) / 60_000)) }),
+    }
+  }
+
   /** Project before cloning: do not copy execution histories/comments for the board. */
   boardSnapshot(): BoardLedger {
     this.assertReadable()
