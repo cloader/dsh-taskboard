@@ -7,6 +7,7 @@
  * @module dsh-taskboard/host/scheduler
  */
 import { DEFAULT_DISPATCH_INTERVAL_MS, DEFAULT_MAX_CONCURRENT, isSpentOneShot, newCommentId, nextCronTime, normalizeBody, parseCron, type TaskLedger } from '../shared/protocol.ts'
+import type { SchedulerDiagnostics, SchedulerPhase } from '../shared/api.ts'
 import type { ExecutionService } from './execution.ts'
 import type { TaskStore } from './store.ts'
 
@@ -16,7 +17,7 @@ const TICK_MS = 60_000
 /** Everything the scheduler needs. */
 export interface SchedulerDeps {
   store: TaskStore
-  execution: Pick<ExecutionService, 'run' | 'inFlight'>
+  execution: Pick<ExecutionService, 'run' | 'inFlight'> & Partial<Pick<ExecutionService, 'diagnostics'>>
   now: () => number
   /** Max concurrently running executions (default 3; must match the execution service). */
   maxConcurrent?: number | (() => number)
@@ -61,6 +62,59 @@ export class SchedulerService {
   private disposed = false
   private dispatchWait: { handle: unknown; resolve: () => void } | undefined
 
+  private phase: SchedulerPhase = 'idle'
+  private phaseAt = 0
+  private taskId?: string
+  private dispatched = 0
+  private reservationMisses = 0
+  private lastDispatchAt?: number
+  private capacityGate?: SchedulerDiagnostics['capacityGate']
+  private watchdog?: unknown
+  private readonly warnings = new Map<string, number>()
+
+  diagnostics(): SchedulerDiagnostics {
+    return {
+      phase: this.phase, phaseMs: this.phase === 'idle' ? 0 : Math.max(0, this.deps.now() - this.phaseAt),
+      taskId: this.taskId, dispatched: this.dispatched, reservationMisses: this.reservationMisses,
+      lastDispatchAt: this.lastDispatchAt, capacityGate: this.capacityGate,
+    }
+  }
+
+  private enter(phase: SchedulerPhase, taskId?: string): void {
+    this.phase = phase
+    this.phaseAt = this.deps.now()
+    this.taskId = taskId
+  }
+
+  private warn(reason: string, details: object): void {
+    const now = this.deps.now()
+    if (this.disposed || now - (this.warnings.get(reason) ?? -Infinity) < TICK_MS) return
+    this.warnings.set(reason, now)
+    console.warn('[dsh-taskboard] ' + reason, details)
+  }
+
+  /** Independent of tick(): diagnostics must still work while a host promise is pending. */
+  private checkProgress(): void {
+    const activity = this.diagnostics()
+    if (this.ticking && activity.phase !== 'throttle' && activity.phaseMs >= 30_000) {
+      this.warn('slow scheduler phase', activity)
+    }
+    const execution = this.deps.execution.diagnostics?.()
+    if (execution && (execution.exhausted > 0 || execution.oldestSettlementMs >= TICK_MS)) {
+      this.warn('settlement still pending', execution)
+    }
+  }
+
+  private atCapacity(taskId: string): boolean {
+    this.enter('capacity', taskId)
+    const inFlight = this.deps.execution.inFlight()
+    const max = this.maxConcurrent()
+    if (inFlight < max) return false
+    this.capacityGate = 'memory'
+    this.warn('scheduler at memory capacity', { taskId, inFlight, max })
+    return true
+  }
+
   /** @param deps - store + execution + clock. */
   constructor(private readonly deps: SchedulerDeps) {}
 
@@ -82,10 +136,12 @@ export class SchedulerService {
 
   /** Start ticking. */
   start(): void {
+    if (this.handle !== undefined) return
     this.disposed = false
     // Fill optional timer slots from the globals so a legacy injection that
     // only carries the interval pair still works end to end.
     this.timers = this.deps.timers === undefined ? DEFAULT_TIMERS : { ...DEFAULT_TIMERS, ...this.deps.timers }
+    this.watchdog = this.timers.setInterval(() => this.checkProgress(), 10_000)
     // A tick rejection (disk error inside a mutation) must never surface as
     // an unhandled rejection — log it and keep the schedule alive.
     this.handle = this.timers.setInterval(() => { void this.tick().catch(error => {
@@ -101,6 +157,8 @@ export class SchedulerService {
   /** Stop ticking. */
   dispose(): void {
     this.disposed = true
+    if (this.watchdog !== undefined) this.timers.clearInterval(this.watchdog)
+    this.watchdog = undefined
     if (this.dispatchWait !== undefined) {
       this.timers.clearTimeout(this.dispatchWait.handle)
       this.dispatchWait.resolve()
@@ -118,8 +176,18 @@ export class SchedulerService {
   /** One scheduler pass (exported for tests). */
   async tick(): Promise<void> {
     if (this.ticking !== undefined) return this.ticking
+    this.dispatched = 0
+    this.reservationMisses = 0
+    this.capacityGate = undefined
+    this.enter('sync')
     let pass: Promise<void>
-    pass = this.tickOnce().finally(() => {
+    pass = this.tickOnce().then(() => {
+      if (this.capacityGate) this.enter('blocked', this.taskId)
+      else this.enter('idle')
+    }, error => {
+      this.enter('error', this.taskId)
+      throw error
+    }).finally(() => {
       if (this.ticking === pass) this.ticking = undefined
     })
     this.ticking = pass
@@ -132,6 +200,7 @@ export class SchedulerService {
     if (typeof this.deps.store.syncFromDisk === 'function') await this.deps.store.syncFromDisk()
     else await this.deps.store.load()
     const now = this.deps.now()
+    this.enter('enqueue')
     const ledger: TaskLedger = this.deps.store.snapshot()
     for (const task of ledger.tasks) {
       if (task.execution.mode !== 'scheduled' || task.trashedAt !== undefined) continue
@@ -148,7 +217,10 @@ export class SchedulerService {
         // Live reservations are protected by the in-memory guard; stale ones
         // are returned to the durable queue on the first tick after restart.
         const key = `${task.id}:${task.execution.dispatchingRunAt}`
-        if (!this.dispatching.has(key)) await this.restoreQueued(task.id, task.execution.dispatchingRunAt)
+        if (!this.dispatching.has(key)) {
+          this.enter('restore', task.id)
+          await this.restoreQueued(task.id, task.execution.dispatchingRunAt)
+        }
         continue
       }
 
@@ -156,6 +228,7 @@ export class SchedulerService {
         // Periodic (定期执行): refire at every cron match.
         if (task.execution.nextRunAt === undefined) continue
         if (task.execution.nextRunAt > now) continue
+        this.enter('enqueue', task.id)
         const missed = now - task.execution.nextRunAt > this.skipAfterMs()
 
         if (missed) await this.advanceAndMark(task.id, now, undefined, task.execution.nextRunAt)
@@ -164,6 +237,7 @@ export class SchedulerService {
         // One-shot (定时执行): fire once at the instant, then consume it.
         const due = task.execution.runAt
         if (due > now) continue
+        this.enter('enqueue', task.id)
         const missed = now - due > this.skipAfterMs()
 
         if (missed) await this.consumeRunAt(task.id, now, due)
@@ -173,6 +247,7 @@ export class SchedulerService {
 
     // Re-read after the queue mutations. Stable due-time order prevents cards
     // later in the ledger from starving behind a fixed snapshot order.
+    this.enter('enqueue')
     const queued = this.deps.store.snapshot().tasks
       .filter(task => task.execution.mode === 'scheduled' && task.status === 'todo'
         && task.trashedAt === undefined && task.execution.queuedRunAt !== undefined)
@@ -181,38 +256,68 @@ export class SchedulerService {
     for (const task of queued) {
       const queuedWindow = task.execution.queuedRunAt!
       if (this.isExpired(task.execution.queuedAt, now)) {
+        this.enter('finalize', task.id)
         await this.expireQueued(task.id, queuedWindow)
         continue
       }
-      if (this.deps.execution.inFlight() >= this.maxConcurrent()) break
+      if (this.atCapacity(task.id)) break
+      this.enter('throttle', task.id)
       await this.waitForDispatchSlot()
-      if (this.disposed || this.deps.execution.inFlight() >= this.maxConcurrent()) break
+      if (this.disposed || this.atCapacity(task.id)) break
       // Time may have advanced while waiting for a rate slot.
       if (this.isExpired(task.execution.queuedAt, this.deps.now())) {
+        this.enter('finalize', task.id)
         await this.expireQueued(task.id, queuedWindow)
         continue
       }
-      if (!await this.reserveDispatch(task.id, queuedWindow)) continue
+      this.enter('reserve', task.id)
+      const started = this.deps.now()
+      if (!await this.reserveDispatch(task.id, queuedWindow)) {
+        this.reservationMisses++
+        this.warn('scheduler reservation skipped', { taskId: task.id, queuedWindow })
+        continue
+      }
       this.nextDispatchAt = this.deps.now() + this.dispatchIntervalMs()
       const key = `${task.id}:${queuedWindow}`
       this.dispatching.add(key)
       try {
-        const result = await this.deps.execution.run(task.id, 'scheduled', { scheduledWindow: queuedWindow }).catch(error => {
+        this.enter('gate', task.id)
+        const result = await this.deps.execution.run(task.id, 'scheduled', {
+          scheduledWindow: queuedWindow, onPhase: phase => this.enter(phase, task.id),
+        }).catch(error => {
           console.error('[dsh-taskboard] scheduled run failed:', error)
           return undefined
         })
-        // The production execution gate consumes this marker atomically with
-        // opening its running record. Retain this idempotent cleanup for narrow
-        // execution adapters (and test faces) that only report a successful
-        // dispatch and do not own the ledger mutation.
-        if (result?.ok) await this.markDispatched(task.id, queuedWindow)
-        else if (result?.error.startsWith('dependency_blocked:')) await this.skipDependencyBlocked(task.id, queuedWindow, result.error)
-        else await this.restoreQueued(task.id, queuedWindow)
-        // A capacity race leaves the durable entry intact for the next pump.
-        if (result !== undefined && !result.ok && !result.error.includes('concurrency')) {
-          console.error('[dsh-taskboard] scheduled dispatch rejected:', result.error)
+        if (result?.ok) {
+          this.lastDispatchAt = this.deps.now()
+          this.dispatched++
+          this.capacityGate = undefined
+          // Production consumed this window atomically. Adapters may leave it for us.
+          if (result.consumedWindow !== queuedWindow) {
+            this.enter('finalize', task.id)
+            await this.markDispatched(task.id, queuedWindow)
+          }
+        } else {
+          const gate = result?.capacityGate
+          if (gate) {
+            this.capacityGate = gate
+            this.warn('scheduler at ' + gate + ' capacity', { taskId: task.id, reason: result.error })
+          } else if (result) {
+            console.error('[dsh-taskboard] scheduled dispatch rejected:', result.error)
+          }
+          if (result?.error.startsWith('dependency_blocked:')) {
+            this.enter('finalize', task.id)
+            await this.skipDependencyBlocked(task.id, queuedWindow, result.error)
+          } else {
+            this.enter('restore', task.id)
+            await this.restoreQueued(task.id, queuedWindow)
+          }
+          // A full ledger would otherwise force reserve + restore writes for every card.
+          if (gate) break
         }
       } finally {
+        const elapsedMs = this.deps.now() - started
+        if (elapsedMs >= 30_000) this.warn('slow scheduled dispatch', { taskId: task.id, elapsedMs })
         this.dispatching.delete(key)
       }
     }

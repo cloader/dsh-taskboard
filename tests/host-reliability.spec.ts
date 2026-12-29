@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExecutionService, type AgentsFace, type ExecutionDeps, type EventsFace } from '../src/host/execution.ts'
 import { ExternalSessionSyncService } from '../src/host/session-sync.ts'
+import { SchedulerService } from '../src/host/scheduler.ts'
 import { TaskStore } from '../src/host/store.ts'
 import type { TaskRecord } from '../src/shared/protocol.ts'
 import { waitFor } from './wait-for.ts'
@@ -181,6 +182,59 @@ async function fixture(delays: readonly number[] = [40, 40], seed = task()) {
   }
 }
 
+describe('scheduled dispatch observability (#138)', () => {
+  it('reports a stalled session start, then consumes its reservation without a redundant write', async () => {
+    const seed = task()
+    seed.execution = { mode: 'scheduled', queuedRunAt: 123, queuedAt: 124 }
+    const f = await fixture([], seed)
+    await f.store.mutate('settings-updated', ledger => { ledger.settings = { maxConcurrent: 40 }; return [] })
+    const snapshots = vi.spyOn(f.store, 'snapshot')
+    const maxConcurrent = () => f.store.settingsSnapshot()!.maxConcurrent!
+    f.deps.maxConcurrent = maxConcurrent
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const create = f.deps.agents.create
+    f.deps.agents.create = async args => { await blocked; return create(args) }
+    let now = 1000
+    const scheduler = new SchedulerService({ store: f.store, execution: f.service, now: () => now, maxConcurrent })
+    f.write.mockClear()
+    const pass = scheduler.tick()
+    await waitFor(() => scheduler.diagnostics().phase === 'session')
+    now += 45_000
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'session', phaseMs: 45_000, taskId: seed.id })
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 0, starting: 1, settling: 0 })
+    expect(f.store.queueSnapshot(now)).toMatchObject({ ledgerRunning: 1, depth: 0, dispatching: 0 })
+    release()
+    await pass
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'idle', dispatched: 1, lastDispatchAt: now })
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 1, starting: 0 })
+    expect(f.store.get(seed.id)?.execution.lastTriggeredAt).toBe(123)
+    expect(f.write.mock.calls.map(([kind]) => kind)).toEqual(['task-updated', 'execution-recorded', 'execution-recorded'])
+    expect(snapshots.mock.calls.length).toBeLessThanOrEqual(2)
+    f.finish()
+    await f.done('succeeded')
+  })
+
+  it('restores FIFO on ledger capacity and skips redundant reservations on the remaining cards', async () => {
+    const f = await fixture()
+    f.deps.maxConcurrent = 1
+    const cards = ['queued-1', 'queued-2'].map(id => ({ ...task(id), execution: { mode: 'scheduled' as const, queuedRunAt: 123, queuedAt: 124 } }))
+    await f.store.mutate('task-created', ledger => {
+      ledger.tasks[0]!.executions.push({ id: 'other', outcome: 'running', startedAt: 1, trigger: 'manual' })
+      ledger.tasks.push(...cards)
+      return cards
+    })
+    const scheduler = new SchedulerService({ store: f.store, execution: f.service, now: () => 1000, maxConcurrent: 1, dispatchIntervalMs: 0 })
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    f.write.mockClear()
+    await scheduler.tick()
+    expect(scheduler.diagnostics()).toMatchObject({ phase: 'blocked', capacityGate: 'ledger', dispatched: 0 })
+    expect(f.store.queueSnapshot(1000)).toMatchObject({ depth: 2, dispatching: 0, ledgerRunning: 1 })
+    expect(f.write).toHaveBeenCalledTimes(3)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('ledger capacity'), expect.anything())
+  })
+})
+
 describe('durable execution settlement (#74)', () => {
   it.each(['fresh', 'adopted'] as const)('%s execution keeps its reservation until the retry commits', async mode => {
     const f = await fixture([200])
@@ -325,13 +379,167 @@ describe('durable execution settlement (#74)', () => {
     expect(f.store.get(seed.id)!.comments.filter(c => c.systemKey === 'sys.periodicHandoff')).toHaveLength(1)
   })
 
-  it('bounds automatic retries and lets Stop retry after storage recovers', async () => {
+  it('retries a skipped write when a second check still finds the execution running', async () => {
+    const f = await fixture([10])
+    await f.start()
+    const unchanged = async () => ({ ledger: f.store.snapshot(), changed: [] })
+    f.write.mockImplementationOnce(unchanged).mockImplementationOnce(unchanged)
+    f.finish()
+    await f.done('succeeded')
+    expect(f.log).toHaveBeenCalledOnce()
+    expect(f.followup).toHaveBeenCalledOnce()
+  })
+
+  it.each(['before commit', 'after commit'] as const)('recovers a scheduled run after five failures %s without replaying it (#138)', async timing => {
+    const seed = task()
+    seed.execution = { mode: 'scheduled', cron: '* * * * *', periodicCompletion: 'spawn' }
+    const f = await fixture(undefined, seed)
+    delete f.deps.settlementRetryDelaysMs // Exercise production fast delays.
+    f.deps.maxConcurrent = 1
+    await f.start('scheduled')
+    const next = task('t-queued')
+    next.execution = { mode: 'scheduled', queuedRunAt: 1, queuedAt: 1 }
+    await f.store.mutate('task-created', ledger => { ledger.tasks.push(next); return [next] })
+    const scheduler = new SchedulerService({ store: f.store, execution: f.service, now: f.deps.now, maxConcurrent: 1 })
+    const mutate = TaskStore.prototype.mutate.bind(f.store)
+    const recovered = vi.spyOn(console, 'info').mockImplementation(() => {})
+    let attempts = 0
+    f.write.mockImplementation(async (kind, fn) => {
+      if (kind === 'execution-recorded' && ++attempts <= 5) {
+        if (attempts === 1 && timing === 'after commit') await mutate(kind, fn)
+        throw new Error('injected settlement outage')
+      }
+      return mutate(kind, fn)
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000)
+    f.deps.now = () => Date.now()
+    try {
+      f.finish()
+      // Let the idle watcher capture endedAt before waitFor advances the clock.
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.waitFor(() => expect(f.log).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(81_000)
+      expect(attempts).toBe(5)
+      const { nextRecoveryAt } = f.service.diagnostics()
+      expect(f.service.diagnostics()).toMatchObject({ inFlight: 1, settling: 1, exhausted: 1, recovering: 1 })
+      expect(nextRecoveryAt).toBeGreaterThan(Date.now() + 53_000)
+      expect(nextRecoveryAt).toBeLessThanOrEqual(Date.now() + 60_000)
+      expect(f.store.queueSnapshot(Date.now()).ledgerRunning).toBe(timing === 'before commit' ? 1 : 0)
+      await scheduler.tick()
+      expect(scheduler.diagnostics().capacityGate).toBe('memory')
+      expect(f.store.queueSnapshot(Date.now()).depth).toBe(1)
+      await vi.advanceTimersByTimeAsync(nextRecoveryAt! - Date.now() - 1)
+      expect(attempts).toBe(5)
+      await vi.advanceTimersByTimeAsync(1)
+      await vi.waitFor(() => expect(f.service.inFlight()).toBe(0))
+      expect(attempts).toBe(6)
+      expect(recovered).toHaveBeenCalledWith(expect.stringContaining('settlement recovered'), expect.objectContaining({ attempts: 6 }))
+      expect(f.service.diagnostics().nextRecoveryAt).toBeUndefined()
+      expect(f.service.diagnostics().recovering).toBe(0)
+      expect(f.followup).toHaveBeenCalledOnce()
+      expect(f.store.get(seed.id)!.executions).toHaveLength(1)
+      expect(f.store.get(seed.id)!.executions[0]).toMatchObject({ outcome: 'succeeded', endedAt: 1_000 })
+      expect(f.store.snapshot().tasks.filter(t => t.spawnedFrom === seed.id)).toHaveLength(1)
+      expect(f.store.get(seed.id)!.comments.filter(c => c.systemKey === 'sys.periodicHandoff')).toHaveLength(1)
+      await scheduler.tick()
+      expect(f.store.queueSnapshot(Date.now()).depth).toBe(0)
+      expect(f.store.get(next.id)!.executions).toHaveLength(1)
+      await vi.waitFor(() => expect(f.service.inFlight()).toBe(0))
+      expect(f.followup).toHaveBeenCalledTimes(2)
+    } finally {
+      scheduler.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['cancel', 'dispose', 'recover'] as const)('handles %s during staggered slow recovery (#138)', async action => {
+    const f = await fixture([10])
+    await f.start()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000)
+    f.deps.now = () => Date.now()
+    try {
+      f.fail(100)
+      f.emitFailure()
+      f.finish()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(f.attempts()).toBe(2)
+      for (const ceiling of [60_000, 120_000, 240_000, 300_000, 300_000]) {
+        const delay = f.service.diagnostics().nextRecoveryAt! - Date.now()
+        expect(delay).toBeGreaterThanOrEqual(ceiling * 0.9)
+        expect(delay).toBeLessThanOrEqual(ceiling)
+        const before = f.attempts()
+        await vi.advanceTimersByTimeAsync(delay)
+        expect(f.attempts()).toBe(before + 1)
+        expect(f.service.inFlight()).toBe(1)
+        expect(vi.getTimerCount()).toBe(1)
+      }
+      f.fail(0)
+      if (action === 'cancel') expect(await f.service.cancel('t-reliable')).toMatchObject({ ok: true })
+      if (action === 'dispose') f.service.dispose()
+      const writes = f.write.mock.calls.length
+      await vi.advanceTimersByTimeAsync(300_000)
+      if (action === 'recover') {
+        await vi.waitFor(() => expect(f.service.inFlight()).toBe(0))
+        expect(f.store.get('t-reliable')!.executions[0]).toMatchObject({ outcome: 'failed', error: 'provider failed', endedAt: 1_000 })
+      } else {
+        expect(f.write).toHaveBeenCalledTimes(writes)
+        expect(f.store.get('t-reliable')!.executions[0]!.outcome).toBe(action === 'cancel' ? 'cancelled' : 'running')
+      }
+      expect(f.followup).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('reports the earliest slow retry and advances it as concurrent settlements recover (#138)', async () => {
+    const f = await fixture([10])
+    await f.start()
+    const second = task('second')
+    await f.store.mutate('task-created', ledger => { ledger.tasks.push(second); return [second] })
+    const agent = { ...f.agent, id: 'session-second' }
+    f.deps.mintSessionId = () => agent.id
+    f.deps.agents.create = async () => ({ agent, dispose: f.stop })
+    expect(await f.service.run(second.id, 'manual')).toMatchObject({ ok: true })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000)
+    f.deps.now = () => Date.now()
+    try {
+      f.fail(4)
+      f.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.5)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(f.service.diagnostics()).toMatchObject({ recovering: 2, nextRecoveryAt: 58_010 })
+      await vi.advanceTimersByTimeAsync(57_000)
+      await vi.waitFor(() => expect(f.service.diagnostics()).toMatchObject({ recovering: 1, nextRecoveryAt: 61_010 }))
+      await vi.advanceTimersByTimeAsync(61_010 - Date.now())
+      await vi.waitFor(() => expect(f.service.inFlight()).toBe(0))
+      expect(f.service.diagnostics().nextRecoveryAt).toBeUndefined()
+      expect(f.followup).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps retries disabled when explicitly configured with an empty list', async () => {
+    const f = await fixture([])
+    await f.start()
+    f.fail()
+    f.finish()
+    await waitFor(() => f.service.diagnostics().exhausted === 1)
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 1, recovering: 0 })
+    expect(f.service.diagnostics().nextRecoveryAt).toBeUndefined()
+    expect(f.attempts()).toBe(1)
+  })
+
+  it('bounds fast retries and lets Stop retry after storage recovers', async () => {
     const f = await fixture([0, 0])
     await f.start()
     f.fail(100)
     f.finish()
     await waitFor(() => f.log.mock.calls.some(call => String(call[0]).includes('exhausted')))
     expect(f.attempts()).toBe(3)
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 1, settling: 1, exhausted: 1 })
+    expect(f.store.queueSnapshot(1000).ledgerRunning).toBe(1)
     expect(f.service.inFlight()).toBe(1)
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(f.attempts()).toBe(3)
@@ -339,6 +547,7 @@ describe('durable execution settlement (#74)', () => {
     expect(await f.service.cancel('t-reliable')).toMatchObject({ ok: true })
     expect(f.service.inFlight()).toBe(0)
     expect(f.store.get('t-reliable')!.executions[0]!.outcome).toBe('cancelled')
+    expect(f.service.diagnostics()).toMatchObject({ inFlight: 0, settling: 0, exhausted: 0 })
   })
 
   it('disposes retry timers so a replacement service owns the final write', async () => {

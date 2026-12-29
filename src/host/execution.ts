@@ -15,6 +15,7 @@ import {
   branchNameModeOf,
   branchNamePrefixOf,
   buildBranchName,
+  countRunningExecutions,
   DEFAULT_PERIODIC_COMPLETION,
   DEFAULT_PERMISSION,
   effectiveIsolation,
@@ -42,6 +43,7 @@ import { worktreeReuseError, worktreePathOf, type GitFace, type SettlementFacts 
 import { isLegacySingle, prepareMirror, type PreparedMirror, type PreparedMirrorRepo } from './isolation.ts'
 import { createRepoScanner, type RepoScanner } from './repos.ts'
 import { MessageId } from './sdk.ts'
+import type { ExecutionDiagnostics, StartupPhase } from '../shared/api.ts'
 import type { TaskStore } from './store.ts'
 import { dependencyError, gateEnabled } from '../shared/dependencies.ts'
 
@@ -143,7 +145,7 @@ export interface ExecutionDeps {
   renameSession?: (sessionId: string, title: string) => void
   /** Max concurrently running executions across all tasks (default 3). */
   maxConcurrent?: number | (() => number)
-  /** Delays between settlement write attempts; an empty list disables retries. */
+  /** Fast retries before slow settlement recovery. An empty list disables both. */
   settlementRetryDelaysMs?: readonly number[]
   /** Resolve a still-live agent so reload reconciliation can adopt its run. */
   liveAgent?: (sessionId: string) => LiveAgentFace | undefined
@@ -173,8 +175,8 @@ export interface ExecutionDeps {
 
 /** Outcome of a run request (immediate; the run settles asynchronously). */
 export type RunRequestResult =
-  | { ok: true; executionId: string; sessionId: string }
-  | { ok: false; error: string }
+  | { ok: true; executionId: string; sessionId: string; consumedWindow?: number }
+  | { ok: false; error: string; capacityGate?: 'memory' | 'ledger' }
 
 /** Outcome of a cancel request. */
 export type CancelRequestResult =
@@ -228,6 +230,8 @@ export interface RunOptions {
    * durable queue entry in the same mutation that creates the running record.
    */
   scheduledWindow?: number
+  /** In-process progress only. Never persisted or forwarded to agents. */
+  onPhase?: (phase: StartupPhase) => void
   /**
    * Comment wake (issue #51 Plan A): the pending user comments to deliver,
    * each as its own ordinary user message, in ascending createdAt order.
@@ -257,13 +261,22 @@ interface PendingSettlement {
   error?: string
   endedAt: number
   attempts: number
-  retry?: ReturnType<typeof setTimeout>
+  exhausted?: boolean
+  retry?: { timer: ReturnType<typeof setTimeout>; at: number }
   writing?: Promise<boolean>
   evidenceReady?: boolean
   evidence?: Array<{ repo: PreparedMirrorRepo; facts: SettlementFacts }>
 }
 
 const SETTLEMENT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000] as const
+const RECOVERY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000] as const
+
+/** Spread retries after a shared outage without exceeding the five-minute cap. */
+function recoveryDelayMs(index: number): number {
+  const ceiling = RECOVERY_DELAYS_MS[Math.min(index, RECOVERY_DELAYS_MS.length - 1)]!
+  return ceiling - Math.floor(Math.random() * ceiling * 0.1)
+}
+
 const ACTIVITY_PERSIST_MS = 60_000
 const ACTIVITY_EVENTS = new Set(['turn/start', 'turn/step', 'turn/progress', 'agent/step', 'agent/thought', 'user/message'])
 
@@ -312,7 +325,7 @@ export class ExecutionService {
     this.disposed = true
     this.unsubscribeEvents()
     for (const entry of this.runs.values()) {
-      if (entry.settlement?.retry !== undefined) clearTimeout(entry.settlement.retry)
+      if (entry.settlement?.retry !== undefined) clearTimeout(entry.settlement.retry.timer)
     }
     this.runs.clear()
     this.lastActivityAt.clear()
@@ -402,16 +415,19 @@ export class ExecutionService {
       retryNow = true
     }
     if (retryNow && pending.retry !== undefined) {
-      clearTimeout(pending.retry)
+      clearTimeout(pending.retry.timer)
       pending.retry = undefined
     }
     if (pending.writing !== undefined) return pending.writing
-    if (retryNow) pending.attempts = 0
+    if (retryNow) {
+      pending.attempts = 0
+      pending.exhausted = false
+    }
     if (pending.retry !== undefined || (!retryNow && pending.attempts > 0)) return Promise.resolve(false)
     return this.writeSettlement(executionId, entry, pending)
   }
 
-  /** Bounded retries keep both the outcome intent and concurrency reservation. */
+  /** One writer and at most one retry timer per execution, including slow recovery. */
   private writeSettlement(executionId: string, entry: RunEntry, pending: PendingSettlement): Promise<boolean> {
     const write = async (): Promise<boolean> => {
       pending.attempts += 1
@@ -427,24 +443,38 @@ export class ExecutionService {
           await entry.stopping
           settled = await this.settleExecution(executionId, entry.sessionId, entry.prepared, pending)
         }
-        if (!settled) return false
-        if (this.runs.get(executionId) === entry) this.runs.delete(executionId)
+        if (this.disposed || this.runs.get(executionId) !== entry) return false
+        // A skipped write is still pending. Leaving it without a timer would strand the slot.
+        if (!settled) throw new Error('execution still running after settlement')
+        if (pending.exhausted) {
+          console.info('[dsh-taskboard] settlement recovered', {
+            executionId, attempts: pending.attempts, pendingMs: Math.max(0, this.deps.now() - pending.endedAt),
+          })
+        }
+        this.runs.delete(executionId)
         this.lastActivityAt.delete(entry.sessionId)
         return true
       } catch (error) {
         if (this.disposed || this.runs.get(executionId) !== entry) return false
         const delays = this.deps.settlementRetryDelaysMs ?? SETTLEMENT_RETRY_DELAYS_MS
-        const delay = delays[pending.attempts - 1]
-        console.error(`[dsh-taskboard] settlement ${executionId} (${pending.outcome}, ${this.deps.store.location()}) write failed; ${delay === undefined ? 'automatic retries exhausted; restore storage and retry Stop or reload the plugin' : `retrying in ${delay}ms`}:`, error)
+        const index = pending.attempts - 1
+        pending.exhausted = index >= delays.length
+        const delay = !pending.exhausted ? delays[index]
+          : delays.length ? recoveryDelayMs(index - delays.length) : undefined
+        const now = this.deps.now()
+        const action = delay === undefined ? 'retries disabled' : `retrying in ${delay}ms`
+        console.error(`[dsh-taskboard] settlement ${executionId} (${pending.outcome}, ${this.deps.store.location()}) write failed; ${pending.exhausted ? 'fast retries exhausted; ' : ''}${action}`,
+          { attempts: pending.attempts, pendingMs: Math.max(0, now - pending.endedAt) }, error)
         if (delay !== undefined) {
-          pending.retry = setTimeout(() => {
+          const timer = setTimeout(() => {
             pending.retry = undefined
             if (this.disposed || this.runs.get(executionId) !== entry) return
             void this.writeSettlement(executionId, entry, pending).catch(error => {
               console.error('[dsh-taskboard] settlement retry failed:', error)
             })
           }, delay)
-          pending.retry.unref?.()
+          timer.unref?.()
+          pending.retry = { timer, at: now + delay }
         }
         return false
       } finally {
@@ -589,7 +619,7 @@ export class ExecutionService {
     if (this.disposed) return { ok: false, error: 'execution service is disposed' }
     const max = typeof this.deps.maxConcurrent === 'function' ? this.deps.maxConcurrent() : this.deps.maxConcurrent ?? DEFAULT_MAX_CONCURRENT
     if (this.runs.size >= max) {
-      return { ok: false, error: `execution concurrency limit reached (${this.runs.size}/${max} running)` }
+      return { ok: false, capacityGate: 'memory', error: `execution concurrency limit reached (${this.runs.size}/${max} running)` }
     }
     const task = this.deps.store.get(taskId)
     if (task === undefined || task.trashedAt !== undefined) {
@@ -622,11 +652,12 @@ export class ExecutionService {
     // Issue #98: an explicit branch (task-level override, possibly pinned
     // earlier) wins; otherwise the board naming preset decides. Either way
     // the FIRST worktree creation pins the result for merge/continuation.
-    const settings = this.deps.store.snapshot().settings
+    const settings = this.deps.store.settingsSnapshot()
     const branch = task.branch ?? buildBranchName(task.title, task.id, branchNameModeOf(settings), branchNamePrefixOf(settings))
 
     // 1. Open the execution record, flip the card to in_progress, and record
     //    the executing session as the claim holder — atomically.
+    let atCapacity = false
     let gate: string | undefined
     await this.deps.store.mutate('execution-recorded', (ledger) => {
       const target = ledger.tasks.find(t => t.id === taskId)
@@ -682,8 +713,9 @@ export class ExecutionService {
       // S4: authoritative capacity check INSIDE the gate — counts ledger-wide
       // running executions, immune to the startup window (`runs` registers
       // only after agent creation, seconds later).
-      const running = ledger.tasks.reduce((n, t) => n + t.executions.filter(e => e.outcome === 'running').length, 0)
+      const running = ledger.tasks.reduce((n, task) => n + countRunningExecutions(task), 0)
       if (running >= max) {
+        atCapacity = true
         gate = `execution concurrency limit reached (${running}/${max} running)`
         return undefined
       }
@@ -708,7 +740,7 @@ export class ExecutionService {
       target.claimedAt = this.deps.now()
       return [target]
     })
-    if (gate !== undefined) return { ok: false, error: gate }
+    if (gate !== undefined) return { ok: false, error: gate, ...(atCapacity ? { capacityGate: 'ledger' as const } : {}) }
 
     let isolationNote: string | undefined
     let prepared: PreparedMirror | undefined
@@ -752,6 +784,7 @@ export class ExecutionService {
       }
     }
     const failStart = async (message: string, recordError = message): Promise<RunRequestResult> => {
+      options?.onPhase?.('rollback')
       // Cleanup only this startup's new worktrees while the claim still
       // prevents another execution. Never roll back a settled/newer run.
       await this.cleanupMirror(prepared, workspace.path)
@@ -776,6 +809,7 @@ export class ExecutionService {
     //    snapshots `agentPreset` and the setup callback mounts the preset's
     //    tools/persona into the agent's scope. undefined composeAgent (or an
     //    absent preset roster) keeps the bare host composition.
+    options?.onPhase?.('preset')
     let composition: AgentComposition | undefined
     try {
       composition = this.deps.composeAgent === undefined ? undefined : await this.deps.composeAgent(task.presetId)
@@ -783,6 +817,7 @@ export class ExecutionService {
       const message = error instanceof Error ? error.message : String(error)
       return failStart(`preset composition failed: ${message}`, `preset 组合失败：${message.slice(0, 400)}`)
     }
+    options?.onPhase?.('session')
     let handle: Awaited<ReturnType<AgentsFace['create']>>
     let reuseFallbackNote: string | undefined
     let sessionReuseKey: string | undefined
@@ -854,6 +889,7 @@ export class ExecutionService {
     }
 
     if (trigger === 'scheduled') {
+      options?.onPhase?.('worktree')
       try { await prepareIsolation() }
       catch (error) {
         if (!handle.borrowed) await handle.dispose().catch(() => { /* best effort */ })
@@ -868,6 +904,7 @@ export class ExecutionService {
     // INSIDE the queue (after any enqueued cancel committed) BEFORE injecting:
     // a cancelled card must not gain a zombie session that burns tokens and
     // edits files while the task sits in todo, re-runnable by anyone.
+    options?.onPhase?.('verify')
     const stillRunning = await this.deps.store.read(ledger =>
       ledger.tasks.some(t => t.executions.some(e => e.id === executionId && e.outcome === 'running')))
     if (!stillRunning || this.runs.get(executionId)?.settlement?.outcome === 'cancelled' || this.disposed) {
@@ -878,6 +915,7 @@ export class ExecutionService {
     }
 
     // 3. Attach the session to the workspace (GUI project session list).
+    options?.onPhase?.('attach')
     await this.deps.workspaces.attach(task.workspaceId, sessionId).catch(() => { /* cosmetic */ })
 
     // 3a. Apply execution session permission (0.5.5; 'workspace-write' | 'read-only' | 'danger-full-access').
@@ -898,6 +936,7 @@ export class ExecutionService {
       if (task.execution.reuseSessionId !== sessionId) this.deps.renameSession?.(sessionId, task.title)
     } catch { /* cosmetic */ }
 
+    options?.onPhase?.('persist')
     // 4. Record the session id (execution is really started now).
     await this.deps.store.mutate('execution-recorded', ledger => {
       const target = ledger.tasks.find(t => t.id === taskId)
@@ -935,6 +974,7 @@ export class ExecutionService {
       return { ok: false, error: 'cancelled during startup' }
     }
 
+    options?.onPhase?.('submit')
     // 5. Submit the opening pair and settle on quiescence (turn/end errors
     //    were already folded by the listener). Two messages, ONE turn:
     //    - inject() queues the plugin framing line (next-step, no wake); it
@@ -991,7 +1031,8 @@ export class ExecutionService {
       }
     }
 
-    return { ok: true, executionId, sessionId }
+    // The gate above removed this exact reservation in the running-record commit.
+    return { ok: true, executionId, sessionId, ...(options?.scheduledWindow !== undefined ? { consumedWindow: options.scheduledWindow } : {}) }
   }
 
   /**
@@ -1212,6 +1253,31 @@ export class ExecutionService {
   /** Running or awaiting durable settlement; both reserve concurrency capacity. */
   inFlight(): number {
     return this.runs.size
+  }
+
+  /** Settling and exhausted executions still own their capacity until committed. */
+  diagnostics(): ExecutionDiagnostics {
+    const now = this.deps.now()
+    let settling = 0
+    let exhausted = 0
+    let recovering = 0
+    let nextRecoveryAt: number | undefined
+    let oldestSettlementMs = 0
+    for (const { settlement } of this.runs.values()) {
+      if (!settlement) continue
+      settling++
+      if (settlement.exhausted) {
+        exhausted++
+        if (settlement.retry || settlement.writing) recovering++
+        const at = settlement.retry?.at
+        if (at !== undefined && (nextRecoveryAt === undefined || at < nextRecoveryAt)) nextRecoveryAt = at
+      }
+      oldestSettlementMs = Math.max(oldestSettlementMs, now - settlement.endedAt)
+    }
+    return {
+      inFlight: this.inFlight(), starting: this.starting.size, settling, exhausted, recovering,
+      oldestSettlementMs, ...(nextRecoveryAt !== undefined ? { nextRecoveryAt } : {}),
+    }
   }
 
   /** Managed sessions must not also be settled by external-session sync. */

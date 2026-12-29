@@ -1173,6 +1173,13 @@ export type TaskLedger = {
   settings?: BoardSettings
 }
 
+/** The same per-task contribution to both the admission gate and queue diagnostics. */
+export function countRunningExecutions(task: Pick<TaskRecord, 'executions'>): number {
+  let count = 0
+  for (const execution of task.executions) if (execution.outcome === 'running') count++
+  return count
+}
+
 /** Current ledger format version. */
 export const LEDGER_SCHEMA_VERSION = 1
 

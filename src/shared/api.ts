@@ -38,13 +38,40 @@ export type ApiResult<T> = ApiOk<T> | ApiFail
 // payloads
 // ---------------------------------------------------------------------------
 
-/** Full-state response (the reconnect baseline after an SSE gap). */
+export type StartupPhase = 'gate' | 'preset' | 'session' | 'worktree' | 'verify' | 'attach' | 'persist' | 'submit' | 'rollback'
+export type SchedulerPhase = StartupPhase | 'idle' | 'sync' | 'enqueue' | 'capacity' | 'throttle' | 'reserve' | 'restore' | 'finalize' | 'blocked' | 'error'
+
+export interface SchedulerDiagnostics {
+  phase: SchedulerPhase
+  phaseMs: number
+  taskId?: string
+  dispatched: number
+  reservationMisses: number
+  lastDispatchAt?: number
+  capacityGate?: 'memory' | 'ledger'
+}
+
+export interface ExecutionDiagnostics {
+  inFlight: number
+  starting: number
+  settling: number
+  /** Fast retries exhausted, including executions with automatic retries disabled. */
+  exhausted: number
+  /** Subset of exhausted runs scheduled for or performing slow recovery. */
+  recovering: number
+  /** Earliest scheduled slow retry on this host, in epoch milliseconds. */
+  nextRecoveryAt?: number
+  oldestSettlementMs: number
+}
+
+/** Host-local activity is sampled independently of durable ledger writes. */
 export type QueueSummary = {
   depth: number
   dispatching: number
   oldestQueuedAt?: number
   oldestWaitMinutes?: number
   maxConcurrent: number
+  runtime?: SchedulerDiagnostics & ExecutionDiagnostics & { ledgerRunning: number }
 }
 
 type StateMetadata = { capabilities?: { archiveSessions: boolean }; queue?: QueueSummary; doneCount?: number }

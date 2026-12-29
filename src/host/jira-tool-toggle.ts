@@ -9,7 +9,7 @@ type JiraToolContext = Parameters<typeof registerJiraTools>[0] & {
 /** Keep Jira tools and their guidance in step with the persisted board setting. */
 export function watchJiraTools(
   ctx: JiraToolContext,
-  store: Pick<TaskStore, 'snapshot' | 'subscribe'>,
+  store: Pick<TaskStore, 'settingsSnapshot' | 'subscribe'>,
   ready: Promise<unknown>,
   deps: JiraToolDeps,
 ): () => void {
@@ -26,7 +26,7 @@ export function watchJiraTools(
   const update = () => {
     if (disposed) return
     let enabled = false
-    try { enabled = store.snapshot().settings?.jiraToolsEnabled === true } catch { /* A damaged ledger fails closed. */ }
+    try { enabled = store.settingsSnapshot()?.jiraToolsEnabled === true } catch { /* A damaged ledger fails closed. */ }
     if (!enabled) { remove(); return }
     if (active) return
     const tools = registerJiraTools(ctx, deps)

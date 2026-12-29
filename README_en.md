@@ -222,6 +222,16 @@ Refresh the page. Still nothing? Confirm the plugin is installed in the current 
 **Where is task data stored? How do I back it up?**
 See [Configuration & Data](#configuration--data). "⬇ JSON" exports and restores the ledger; image attachments also require a backup of the `dsh-taskboard-assets/` folder.
 
+**Why are tasks queued when the In Progress column is below the concurrency limit?**
+
+Click the queue count in the In Progress column. The panel refreshes every five seconds. Local usage includes executions awaiting settlement. The ledger counts running records across all projects, including sessions still starting. Either limit can pause dispatch. If both counts are low, check the current task, phase, elapsed time and last successful dispatch.
+
+If settlement fails or the result cannot be confirmed, the host retries after successive delays of 1, 5, 15 and 60 seconds. Slow recovery then retries at intervals of about 1, 2, 4 and 5 minutes, capped at 5 minutes thereafter. Each interval is shortened by up to 10% at random to stagger retries. The panel shows the earliest scheduled slow retry.
+
+Recovery keeps the execution ID and capacity reservation. It retries settlement without resending the task. If the ledger already records a terminal outcome, verification releases the slot. For persistent failures, check host logs, disk space and write permissions. Timers belong to the current plugin instance. The usual startup reconciliation applies after a restart.
+
+`dispatchIntervalMs` sets the minimum interval between dispatches. Session startup and ledger I/O also affect throughput. With `queueMaxAgeMinutes: 0`, queued windows remain eligible indefinitely. A positive value skips expired windows and records a system comment.
+
 **Do scheduled tasks still fire when the browser is closed?**
 Yes. Scheduling lives in the host process and is browser-independent; missed windows are skipped, not replayed.
 
@@ -281,6 +291,13 @@ ZenTao and TAPD credentials remain in the host-only plaintext `dsh-taskboard-ext
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.11.1
+
+- **Automatic recovery for scheduled tasks**. If a completed run fails to save its result or the host misses the write acknowledgment, Taskboard continues checking after four fast retries. Retries are staggered and spaced at most five minutes apart. Once the ledger confirms the final result, Taskboard releases the slot without rerunning the task ([#138](https://github.com/cloader/dsh-taskboard/issues/138)).
+- **See where dispatch stopped**. Click the queue count in the In Progress column to compare slots occupied on this host with running executions in the ledger. The panel shows pending settlements, the next settlement retry, the current scheduler phase and its duration. Host logs flag capacity limits, skipped reservations, slow dispatch and long waits for the ledger write lock.
+- **Less work for large ledgers**. Queue and settings queries read only the data they need. Scheduling makes fewer full ledger copies and avoids redundant writes during dispatch.
+- **After upgrading**, restart `dsh web` and refresh the browser. Automatic retries run within the current plugin instance. If a host call never returns, check the scheduler phase and host logs.
 
 ### 0.11.0
 

@@ -556,6 +556,12 @@ describe('TaskStore', () => {
     })
     await store.mutate('settings-updated', ledger => { ledger.settings = settings; return [] })
     expect(store.snapshot().settings).toEqual(settings)
+    const light = store.settingsSnapshot()!
+    expect(light).toEqual(settings)
+    expect(light.defaultModel).not.toBe(settings.defaultModel)
+    expect(Object.isFrozen(light.defaultModel)).toBe(true)
+    expect(() => { light.defaultModel!.model = 'other' }).toThrow()
+    expect(store.settingsSnapshot()).toEqual(settings)
     // A fresh store instance simulates a server restart.
     const restarted = new TaskStore({ file })
     await restarted.load()
@@ -569,6 +575,8 @@ describe('TaskStore', () => {
     await expect(store.load()).rejects.toThrow('taskboard_ledger_unavailable')
     expect(await readFile(file, 'utf8')).toBe('{not json')
     expect(() => store.snapshot()).toThrow('taskboard_ledger_unavailable')
+    expect(() => store.settingsSnapshot()).toThrow('taskboard_ledger_unavailable')
+    expect(() => store.queueSnapshot(0)).toThrow('taskboard_ledger_unavailable')
   })
 
   it('hands out frozen clones — mutations cannot bypass the revision', async () => {
