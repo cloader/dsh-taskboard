@@ -1,5 +1,21 @@
 # 更新日志 / Changelog
 
+### 0.11.1 — 2026-12-29
+
+- **定时队列自动恢复**。任务结束后，如果执行结果写入失败或宿主未收到写入确认，四次快速重试后会继续错峰复核，间隔最长 5 分钟。确认台账已记录最终结果后释放并发名额，不重复执行任务（[#138](https://github.com/cloader/dsh-taskboard/issues/138)）。
+- **查看派发停在哪一步**。点击「进行中」列的排队数量，可对照本实例占用和台账运行数，查看等待结算数、下次结算重试时间、当前调度阶段和耗时。宿主会记录并发已满、跳过派发预留、调度缓慢及长时间等待台账写锁等情况。
+- **减少大台账的调度开销**。查询队列和读取调度配置时只取所需数据，减少完整台账复制和派发时的重复写入。
+- **升级提示**。更新插件后请重启 `dsh web` 并刷新浏览器。自动重试仅在当前插件实例内生效。如果宿主调用一直没有返回，请结合调度阶段和宿主日志排查。
+- **验证范围**。Windows、Node.js 24.24.0 下通过类型检查、构建和 953 项测试。使用模拟 Agent、真实文件台账和加速计时器，在并发上限 40 的故障注入实验中，29 个被占用的名额自动释放，35 个排队任务全部派发，75 个任务各执行一次。原报告环境仍待复测。
+
+**English**
+
+- **Automatic recovery for scheduled tasks**. If a completed run fails to save its result or the host misses the write acknowledgment, Taskboard continues checking after four fast retries. Retries are staggered and spaced at most five minutes apart. Once the ledger confirms the final result, Taskboard releases the slot without rerunning the task ([#138](https://github.com/cloader/dsh-taskboard/issues/138)).
+- **See where dispatch stopped**. Click the queue count in the In Progress column to compare slots occupied on this host with running executions in the ledger. The panel shows pending settlements, the next settlement retry, the current scheduler phase and its duration. Host logs flag capacity limits, skipped reservations, slow dispatch and long waits for the ledger write lock.
+- **Less work for large ledgers**. Queue and settings queries read only the data they need. Scheduling makes fewer full ledger copies and avoids redundant writes during dispatch.
+- **After upgrading**, restart `dsh web` and refresh the browser. Automatic retries run within the current plugin instance. If a host call never returns, check the scheduler phase and host logs.
+- **Verification**. Type checking, the build and 953 tests passed on Windows with Node.js 24.24.0. A fault injection test with simulated agents, a file-backed ledger, accelerated timers and a concurrency limit of 40 recovered 29 slots and dispatched all 35 queued tasks. Each of the 75 tasks ran once. Verification in the reported environment is still pending.
+
 ### 0.11.0 — 2026-12-27
 
 - **团队协作看板**。Leader 可向成员专属区或全局共享区发布任务。成员绑定本地项目后认领并执行，执行报告、评论和清单进度会同步给 Leader，由 Leader 验收或退回。感谢 [@Fnckerpoi](https://github.com/Fnckerpoi) 在 [PR #136](https://github.com/cloader/dsh-taskboard/pull/136) 中贡献 Server/Client 团队协作功能。

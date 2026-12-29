@@ -292,6 +292,13 @@ Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tas
 
 ## Changelog
 
+### 0.11.1
+
+- **Automatic recovery for scheduled tasks**. If a completed run fails to save its result or the host misses the write acknowledgment, Taskboard continues checking after four fast retries. Retries are staggered and spaced at most five minutes apart. Once the ledger confirms the final result, Taskboard releases the slot without rerunning the task ([#138](https://github.com/cloader/dsh-taskboard/issues/138)).
+- **See where dispatch stopped**. Click the queue count in the In Progress column to compare slots occupied on this host with running executions in the ledger. The panel shows pending settlements, the next settlement retry, the current scheduler phase and its duration. Host logs flag capacity limits, skipped reservations, slow dispatch and long waits for the ledger write lock.
+- **Less work for large ledgers**. Queue and settings queries read only the data they need. Scheduling makes fewer full ledger copies and avoids redundant writes during dispatch.
+- **After upgrading**, restart `dsh web` and refresh the browser. Automatic retries run within the current plugin instance. If a host call never returns, check the scheduler phase and host logs.
+
 ### 0.11.0
 
 - **Team boards**. Leaders can publish tasks to individual members or a shared space. Members map projects to local workspaces, claim tasks and run them. Reports, comments and checklist progress sync back to the Leader for acceptance or revision. Thanks to [@Fnckerpoi](https://github.com/Fnckerpoi) for contributing Server/Client collaboration in [PR #136](https://github.com/cloader/dsh-taskboard/pull/136).
