@@ -143,7 +143,7 @@ describe('SchedulerService lifecycle', () => {
     const pending = new Promise<void>(resolve => { release = resolve })
     scheduler = new SchedulerService({ store, now: Date.now, execution: {
       inFlight: () => 0,
-      diagnostics: () => ({ inFlight: 0, starting: 1, settling: 0, exhausted: 0, oldestSettlementMs: 0 }),
+      diagnostics: () => ({ inFlight: 0, starting: 1, settling: 0, exhausted: 0, recovering: 0, oldestSettlementMs: 0 }),
       run: async (_, __, options) => {
         options?.onPhase?.('session')
         await pending
@@ -172,7 +172,7 @@ describe('SchedulerService lifecycle', () => {
     let pending = 1
     scheduler = new SchedulerService({ store, now: Date.now, execution: {
       inFlight: () => pending, run: vi.fn(),
-      diagnostics: () => ({ inFlight: pending, starting: 0, settling: pending, exhausted: pending, oldestSettlementMs: 0 }),
+      diagnostics: () => ({ inFlight: pending, starting: 0, settling: pending, exhausted: pending, recovering: pending, oldestSettlementMs: 0 }),
     } })
     scheduler.start()
     await vi.advanceTimersByTimeAsync(3000)

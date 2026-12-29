@@ -224,7 +224,11 @@ See [Configuration & Data](#configuration--data). "⬇ JSON" exports and restore
 
 **Why are tasks queued when the In Progress column is below the concurrency limit?**
 
-Click the queue count in the In Progress column. The panel refreshes every five seconds. Local usage includes executions awaiting settlement. The ledger counts running records across all projects, including sessions still starting. Either limit can pause dispatch. If both counts are low, check the current task, phase, elapsed time and last successful dispatch. When retries are exhausted, check host logs, free disk space and write permissions.
+Click the queue count in the In Progress column. The panel refreshes every five seconds. Local usage includes executions awaiting settlement. The ledger counts running records across all projects, including sessions still starting. Either limit can pause dispatch. If both counts are low, check the current task, phase, elapsed time and last successful dispatch.
+
+If settlement fails or the result cannot be confirmed, the host retries after successive delays of 1, 5, 15 and 60 seconds. Slow recovery then retries at intervals of about 1, 2, 4 and 5 minutes, capped at 5 minutes thereafter. Each interval is shortened by up to 10% at random to stagger retries. The panel shows the earliest scheduled slow retry.
+
+Recovery keeps the execution ID and capacity reservation. It retries settlement without resending the task. If the ledger already records a terminal outcome, verification releases the slot. For persistent failures, check host logs, disk space and write permissions. Timers belong to the current plugin instance. The usual startup reconciliation applies after a restart.
 
 `dispatchIntervalMs` sets the minimum interval between dispatches. Session startup and ledger I/O also affect throughput. With `queueMaxAgeMinutes: 0`, queued windows remain eligible indefinitely. A positive value skips expired windows and records a system comment.
 

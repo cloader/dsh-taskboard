@@ -630,6 +630,8 @@ export const ru: TaskboardDict = {
   'queue.starting': 'Запускаются',
   'queue.settling': 'Завершаются',
   'queue.exhausted': 'Повторы исчерпаны',
+  'queue.recovering': 'Восстановление',
+  'queue.nextRecovery': 'Следующий повтор записи',
   'queue.oldest': 'Макс. ожидание записи',
   'queue.phase': 'Этап планировщика',
   'queue.current': 'Текущая задача',

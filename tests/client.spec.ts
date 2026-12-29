@@ -179,7 +179,7 @@ describe('client half', () => {
     const { BoardController } = await import('../src/client/controller.ts')
     const { TaskBoard } = await import('../src/client/board/TaskBoard.tsx')
     const queue = vi.fn(async () => ({ depth: 35, maxConcurrent: 40, dispatching: 0,
-      runtime: { inFlight: 11, ledgerRunning: 13, starting: 2, settling: 1, exhausted: 1,
+      runtime: { inFlight: 11, ledgerRunning: 13, starting: 2, settling: 1, exhausted: 1, recovering: 1, nextRecoveryAt: 61_000,
         oldestSettlementMs: 67000, taskId: 't-stalled', phase: 'session', phaseMs: 45000, dispatched: 3, reservationMisses: 0 } }))
     const state = vi.fn(async () => ({ schemaVersion: 1, revision: 1, tasks: [] }))
     const controller = new BoardController({ queue, state, workspaces: async () => [], stream: () => () => {} } as never)
@@ -196,6 +196,8 @@ describe('client half', () => {
       expect(panel.textContent).toContain('t-stalled')
       expect(panel.textContent).toContain('45s')
       expect(panel.textContent).toContain('67s')
+      expect(panel.querySelector('time')?.dateTime).toBe(new Date(61_000).toISOString())
+      expect(panel.textContent).toMatch(/低频恢复中|Slow recovery|Восстановление/)
       expect(queue).toHaveBeenCalledTimes(1)
       expect(state).toHaveBeenCalledTimes(1)
     } finally {

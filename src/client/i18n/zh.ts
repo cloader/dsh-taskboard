@@ -629,6 +629,8 @@ export const zh = {
   'queue.starting': '启动中',
   'queue.settling': '等待结算',
   'queue.exhausted': '重试耗尽',
+  'queue.recovering': '低频恢复中',
+  'queue.nextRecovery': '下次结算重试',
   'queue.oldest': '最长结算等待',
   'queue.phase': '调度阶段',
   'queue.current': '当前任务',

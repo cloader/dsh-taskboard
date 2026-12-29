@@ -55,7 +55,12 @@ export interface ExecutionDiagnostics {
   inFlight: number
   starting: number
   settling: number
+  /** Fast retries exhausted, including executions with automatic retries disabled. */
   exhausted: number
+  /** Subset of exhausted runs scheduled for or performing slow recovery. */
+  recovering: number
+  /** Earliest scheduled slow retry on this host, in epoch milliseconds. */
+  nextRecoveryAt?: number
   oldestSettlementMs: number
 }
 

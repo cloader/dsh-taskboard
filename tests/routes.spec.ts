@@ -207,7 +207,7 @@ beforeAll(async () => {
     maxConcurrent: () => 40,
     queueRuntime: () => ({
       phase: 'session', phaseMs: 32000, dispatched: 1, reservationMisses: 0,
-      inFlight: 2, starting: 1, settling: 1, exhausted: 0, oldestSettlementMs: 123,
+      inFlight: 2, starting: 1, settling: 1, exhausted: 1, recovering: 1, nextRecoveryAt: 61_000, oldestSettlementMs: 123,
     }),
     modelProviders: () => ['prov-a'],
     git: gitFace,
@@ -395,7 +395,7 @@ describe('taskboard routes', () => {
     expect(res.status).toBe(200)
     const { value } = await res.json()
     expect(value).toMatchObject({ depth: 1, dispatching: 0, maxConcurrent: 40, oldestQueuedAt: 1,
-      runtime: { ledgerRunning: 1, inFlight: 2, settling: 1, starting: 1, phase: 'session', phaseMs: 32000 } })
+      runtime: { ledgerRunning: 1, inFlight: 2, settling: 1, recovering: 1, nextRecoveryAt: 61_000, starting: 1, phase: 'session', phaseMs: 32000 } })
     expect(JSON.stringify(value)).not.toContain('private')
     expect(snapshots).not.toHaveBeenCalled()
     expect(reads).not.toHaveBeenCalled()

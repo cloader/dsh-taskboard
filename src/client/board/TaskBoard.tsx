@@ -664,6 +664,7 @@ function QueuePanel({ controller, onAlert }: { controller: BoardController; onAl
   const wait = queue?.oldestWaitMinutes
   useEffect(() => controller.watchQueue(), [controller])
   const runtime = queue?.runtime
+  const retriesDisabled = runtime && runtime.exhausted > 0 && !runtime.recovering
   const task = runtime?.taskId && state.ledger.tasks.find(item => item.id === runtime.taskId)
   const phaseKey: keyof TaskboardDict = runtime?.capacityGate && runtime.phase === 'blocked'
     ? `queue.${runtime.capacityGate}` : `queue.phase.${runtime?.phase ?? 'idle'}`
@@ -697,7 +698,10 @@ function QueuePanel({ controller, onAlert }: { controller: BoardController; onAl
               <div className="dsh-atb-diag-item" data-bad={runtime.ledgerRunning >= queue.maxConcurrent}><b>{runtime.ledgerRunning}</b><span>{t('queue.running')}</span></div>
               <div className="dsh-atb-diag-item"><b>{runtime.starting}</b><span>{t('queue.starting')}</span></div>
               <div className="dsh-atb-diag-item"><b>{runtime.settling}</b><span>{t('queue.settling')}</span></div>
-              <div className="dsh-atb-diag-item" data-bad={runtime.exhausted > 0}><b>{runtime.exhausted}</b><span>{t('queue.exhausted')}</span></div>
+              <div className="dsh-atb-diag-item" data-bad={runtime.exhausted > 0}>
+                <b>{retriesDisabled ? runtime.exhausted : runtime.recovering ?? 0}</b>
+                <span>{retriesDisabled ? t('queue.exhausted') : t('queue.recovering')}</span>
+              </div>
               <div className="dsh-atb-diag-item" data-bad={runtime.oldestSettlementMs >= 60_000}><b>{Math.floor(runtime.oldestSettlementMs / 1000)}s</b><span>{t('queue.oldest')}</span></div>
             </>}
           </div>
@@ -705,6 +709,10 @@ function QueuePanel({ controller, onAlert }: { controller: BoardController; onAl
             <dl className="dsh-atb-queue-status">
               <dt>{t('queue.phase')}</dt><dd>{t(phaseKey)}{runtime.phase !== 'idle' && ` · ${Math.floor(runtime.phaseMs / 1000)}s`}</dd>
               {runtime.taskId && <><dt>{t('queue.current')}</dt><dd title={runtime.taskId}>{task ? task.title : runtime.taskId}</dd></>}
+              {runtime.nextRecoveryAt !== undefined && <>
+                <dt>{t('queue.nextRecovery')}</dt>
+                <dd><time dateTime={new Date(runtime.nextRecoveryAt).toISOString()}>{new Date(runtime.nextRecoveryAt).toLocaleTimeString()}</time></dd>
+              </>}
               <dt>{t('queue.last')}</dt><dd>{fmtTime(runtime.lastDispatchAt) || '—'}</dd>
               <dt>{t('queue.pass')}</dt><dd>{runtime.dispatched} / {runtime.reservationMisses}</dd>
             </dl>

@@ -15,6 +15,7 @@ import {
   branchNameModeOf,
   branchNamePrefixOf,
   buildBranchName,
+  countRunningExecutions,
   DEFAULT_PERIODIC_COMPLETION,
   DEFAULT_PERMISSION,
   effectiveIsolation,
@@ -144,7 +145,7 @@ export interface ExecutionDeps {
   renameSession?: (sessionId: string, title: string) => void
   /** Max concurrently running executions across all tasks (default 3). */
   maxConcurrent?: number | (() => number)
-  /** Delays between settlement write attempts; an empty list disables retries. */
+  /** Fast retries before slow settlement recovery. An empty list disables both. */
   settlementRetryDelaysMs?: readonly number[]
   /** Resolve a still-live agent so reload reconciliation can adopt its run. */
   liveAgent?: (sessionId: string) => LiveAgentFace | undefined
@@ -261,13 +262,21 @@ interface PendingSettlement {
   endedAt: number
   attempts: number
   exhausted?: boolean
-  retry?: ReturnType<typeof setTimeout>
+  retry?: { timer: ReturnType<typeof setTimeout>; at: number }
   writing?: Promise<boolean>
   evidenceReady?: boolean
   evidence?: Array<{ repo: PreparedMirrorRepo; facts: SettlementFacts }>
 }
 
 const SETTLEMENT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000] as const
+const RECOVERY_DELAYS_MS = [60_000, 120_000, 240_000, 300_000] as const
+
+/** Spread retries after a shared outage without exceeding the five-minute cap. */
+function recoveryDelayMs(index: number): number {
+  const ceiling = RECOVERY_DELAYS_MS[Math.min(index, RECOVERY_DELAYS_MS.length - 1)]!
+  return ceiling - Math.floor(Math.random() * ceiling * 0.1)
+}
+
 const ACTIVITY_PERSIST_MS = 60_000
 const ACTIVITY_EVENTS = new Set(['turn/start', 'turn/step', 'turn/progress', 'agent/step', 'agent/thought', 'user/message'])
 
@@ -316,7 +325,7 @@ export class ExecutionService {
     this.disposed = true
     this.unsubscribeEvents()
     for (const entry of this.runs.values()) {
-      if (entry.settlement?.retry !== undefined) clearTimeout(entry.settlement.retry)
+      if (entry.settlement?.retry !== undefined) clearTimeout(entry.settlement.retry.timer)
     }
     this.runs.clear()
     this.lastActivityAt.clear()
@@ -406,7 +415,7 @@ export class ExecutionService {
       retryNow = true
     }
     if (retryNow && pending.retry !== undefined) {
-      clearTimeout(pending.retry)
+      clearTimeout(pending.retry.timer)
       pending.retry = undefined
     }
     if (pending.writing !== undefined) return pending.writing
@@ -418,7 +427,7 @@ export class ExecutionService {
     return this.writeSettlement(executionId, entry, pending)
   }
 
-  /** Bounded retries keep both the outcome intent and concurrency reservation. */
+  /** One writer and at most one retry timer per execution, including slow recovery. */
   private writeSettlement(executionId: string, entry: RunEntry, pending: PendingSettlement): Promise<boolean> {
     const write = async (): Promise<boolean> => {
       pending.attempts += 1
@@ -434,25 +443,38 @@ export class ExecutionService {
           await entry.stopping
           settled = await this.settleExecution(executionId, entry.sessionId, entry.prepared, pending)
         }
-        if (!settled) return false
-        if (this.runs.get(executionId) === entry) this.runs.delete(executionId)
+        if (this.disposed || this.runs.get(executionId) !== entry) return false
+        // A skipped write is still pending. Leaving it without a timer would strand the slot.
+        if (!settled) throw new Error('execution still running after settlement')
+        if (pending.exhausted) {
+          console.info('[dsh-taskboard] settlement recovered', {
+            executionId, attempts: pending.attempts, pendingMs: Math.max(0, this.deps.now() - pending.endedAt),
+          })
+        }
+        this.runs.delete(executionId)
         this.lastActivityAt.delete(entry.sessionId)
         return true
       } catch (error) {
         if (this.disposed || this.runs.get(executionId) !== entry) return false
         const delays = this.deps.settlementRetryDelaysMs ?? SETTLEMENT_RETRY_DELAYS_MS
-        const delay = delays[pending.attempts - 1]
-        pending.exhausted = delay === undefined
-        console.error(`[dsh-taskboard] settlement ${executionId} (${pending.outcome}, ${this.deps.store.location()}) write failed; ${delay === undefined ? 'automatic retries exhausted; restore storage and retry Stop or reload the plugin' : `retrying in ${delay}ms`}:`, error)
+        const index = pending.attempts - 1
+        pending.exhausted = index >= delays.length
+        const delay = !pending.exhausted ? delays[index]
+          : delays.length ? recoveryDelayMs(index - delays.length) : undefined
+        const now = this.deps.now()
+        const action = delay === undefined ? 'retries disabled' : `retrying in ${delay}ms`
+        console.error(`[dsh-taskboard] settlement ${executionId} (${pending.outcome}, ${this.deps.store.location()}) write failed; ${pending.exhausted ? 'fast retries exhausted; ' : ''}${action}`,
+          { attempts: pending.attempts, pendingMs: Math.max(0, now - pending.endedAt) }, error)
         if (delay !== undefined) {
-          pending.retry = setTimeout(() => {
+          const timer = setTimeout(() => {
             pending.retry = undefined
             if (this.disposed || this.runs.get(executionId) !== entry) return
             void this.writeSettlement(executionId, entry, pending).catch(error => {
               console.error('[dsh-taskboard] settlement retry failed:', error)
             })
           }, delay)
-          pending.retry.unref?.()
+          timer.unref?.()
+          pending.retry = { timer, at: now + delay }
         }
         return false
       } finally {
@@ -691,7 +713,7 @@ export class ExecutionService {
       // S4: authoritative capacity check INSIDE the gate — counts ledger-wide
       // running executions, immune to the startup window (`runs` registers
       // only after agent creation, seconds later).
-      const running = ledger.tasks.reduce((n, t) => n + t.executions.filter(e => e.outcome === 'running').length, 0)
+      const running = ledger.tasks.reduce((n, task) => n + countRunningExecutions(task), 0)
       if (running >= max) {
         atCapacity = true
         gate = `execution concurrency limit reached (${running}/${max} running)`
@@ -1238,14 +1260,24 @@ export class ExecutionService {
     const now = this.deps.now()
     let settling = 0
     let exhausted = 0
+    let recovering = 0
+    let nextRecoveryAt: number | undefined
     let oldestSettlementMs = 0
     for (const { settlement } of this.runs.values()) {
       if (!settlement) continue
       settling++
-      if (settlement.exhausted) exhausted++
+      if (settlement.exhausted) {
+        exhausted++
+        if (settlement.retry || settlement.writing) recovering++
+        const at = settlement.retry?.at
+        if (at !== undefined && (nextRecoveryAt === undefined || at < nextRecoveryAt)) nextRecoveryAt = at
+      }
       oldestSettlementMs = Math.max(oldestSettlementMs, now - settlement.endedAt)
     }
-    return { inFlight: this.inFlight(), starting: this.starting.size, settling, exhausted, oldestSettlementMs }
+    return {
+      inFlight: this.inFlight(), starting: this.starting.size, settling, exhausted, recovering,
+      oldestSettlementMs, ...(nextRecoveryAt !== undefined ? { nextRecoveryAt } : {}),
+    }
   }
 
   /** Managed sessions must not also be settled by external-session sync. */

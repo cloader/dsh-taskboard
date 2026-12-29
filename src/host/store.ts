@@ -15,6 +15,7 @@ import { basename, dirname, join } from 'node:path'
 import {
   LEDGER_SCHEMA_VERSION,
   asBoardSettings,
+  countRunningExecutions,
   emptyLedger,
   isPlausibleTaskRecord,
   pruneExecutions,
@@ -300,7 +301,7 @@ export class TaskStore {
     let oldestQueuedAt: number | undefined
     for (const task of this.ledger.tasks) {
       // The execution gate counts the entire ledger, including team executions.
-      for (const execution of task.executions) if (execution.outcome === 'running') ledgerRunning++
+      ledgerRunning += countRunningExecutions(task)
       if (task.teamProjection) continue
       const { queuedRunAt, queuedAt, dispatchingRunAt } = task.execution
       if (queuedRunAt !== undefined) {

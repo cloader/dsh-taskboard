@@ -627,6 +627,8 @@ export const en: TaskboardDict = {
   'queue.starting': 'Starting',
   'queue.settling': 'Settling',
   'queue.exhausted': 'Retries exhausted',
+  'queue.recovering': 'Slow recovery',
+  'queue.nextRecovery': 'Next settlement retry',
   'queue.oldest': 'Longest settlement',
   'queue.phase': 'Scheduler phase',
   'queue.current': 'Current task',
