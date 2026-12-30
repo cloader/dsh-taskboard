@@ -146,6 +146,7 @@ export class BoardController {
   private detailRequest = 0
   private editRequest = 0
   private refreshInFlight: Promise<void> | undefined
+  private workspaceRequest = 0
   private healTimer: ReturnType<typeof setTimeout> | undefined
   private healAttempts = 0
   /** Newest change-frame revision seen on the SSE stream (S16 refresh chase). */
@@ -205,6 +206,32 @@ export class BoardController {
     )
   }
 
+  private workspacePatch(workspaces: WorkspaceView[]): Partial<ControllerState> {
+    const { filters } = this.state
+    if (filters.workspaceId !== undefined && !workspaces.some(ws => ws.id === filters.workspaceId)) {
+      return { workspaces, filters: { ...filters, workspaceId: undefined } }
+    }
+    return { workspaces }
+  }
+
+  /** DSH project changes have no ledger revision. Don't wait for a pending
+   * board read, or let its older list clear a newly selected project. */
+  async refreshWorkspaces(): Promise<void> {
+    const request = ++this.workspaceRequest
+    try {
+      const workspaces = await this.client.workspaces()
+      if (this.disposed || request !== this.workspaceRequest) return
+      const patch = this.workspacePatch(workspaces)
+      if (this.state.error?.startsWith('workspaces: ')) patch.error = undefined
+      this.setState(patch)
+      if (patch.filters) this.persistView()
+    } catch (error) {
+      if (this.disposed || request !== this.workspaceRequest) return
+      this.setState({ error: `workspaces: ${error instanceof Error ? error.message : String(error)}` })
+    }
+    this.scheduleWorkspaceHeal()
+  }
+
   /** Full refetch (state + workspaces + open detail). */
   async refresh(): Promise<void> {
     if (this.refreshInFlight !== undefined) return this.refreshInFlight
@@ -216,13 +243,13 @@ export class BoardController {
         // newest seen revision — bounded rounds, then give up until the next
         // frame.
         for (let round = 0; round < 3; round++) {
+          const request = ++this.workspaceRequest
           const [ledgerResult, workspacesResult] = await Promise.allSettled([
             Promise.resolve().then(() => (this.client.boardState?.({ excludeDone: this.state.doneCollapsed }) ?? this.client.state({ excludeDone: this.state.doneCollapsed }))),
             Promise.resolve().then(() => this.client.workspaces()),
           ])
           const patch: Partial<ControllerState> = {}
           const errors: string[] = []
-          let resetWorkspaceFilter = false
           if (ledgerResult.status === 'fulfilled') {
             const ledger = ledgerResult.value
             const selected = ledger.tasks.find(t => t.id === this.state.selectedId)
@@ -237,21 +264,17 @@ export class BoardController {
           } else {
             errors.push(`state: ${ledgerResult.reason instanceof Error ? ledgerResult.reason.message : String(ledgerResult.reason)}`)
           }
-          if (workspacesResult.status === 'fulfilled') {
-            const workspaces = workspacesResult.value
-            patch.workspaces = workspaces
-            const currentId = this.state.filters.workspaceId
-            if (currentId !== undefined && !workspaces.some(ws => ws.id === currentId)) {
-              patch.filters = { ...this.state.filters, workspaceId: undefined }
-              resetWorkspaceFilter = true
+          if (request === this.workspaceRequest) {
+            if (workspacesResult.status === 'fulfilled') {
+              Object.assign(patch, this.workspacePatch(workspacesResult.value))
+            } else {
+              errors.push(`workspaces: ${workspacesResult.reason instanceof Error ? workspacesResult.reason.message : String(workspacesResult.reason)}`)
             }
-          } else {
-            errors.push(`workspaces: ${workspacesResult.reason instanceof Error ? workspacesResult.reason.message : String(workspacesResult.reason)}`)
           }
           patch.error = errors.length > 0 ? errors.join('; ') : undefined
           this.setState(patch)
           if (ledgerResult.status === 'fulfilled' && this.state.selectedId !== undefined && this.state.ledger.tasks.some(t => t.id === this.state.selectedId && 'card' in t)) void this.loadDetail(this.state.selectedId)
-          if (resetWorkspaceFilter) this.persistView()
+          if (patch.filters) this.persistView()
           if (ledgerResult.status !== 'fulfilled' || this.seenRevision === undefined || ledgerResult.value.revision >= this.seenRevision) break
         }
       } catch (error) {

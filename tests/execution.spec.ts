@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ExecutionService, type AgentsFace, type EventsFace } from '../src/host/execution.ts'
+import { workspaceFace } from '../src/host/tools.ts'
 import { waitFor } from './wait-for.ts'
 import { SchedulerService } from '../src/host/scheduler.ts'
 import { ExternalSyncService } from '../src/host/external-sync.ts'
@@ -114,6 +115,42 @@ const workspaces = {
 }
 
 describe('ExecutionService', () => {
+  it.each(['manual', 'scheduled', 'comment'] as const)('uses the DSH 0.4 main directory for %s session history (#140)', async trigger => {
+    const project = { id: 'ws-a', title: 'A', defaultEnvironmentId: 'env-a' }
+    const face = workspaceFace({
+      get: () => project,
+      list: () => [project],
+      environments: { mainDirectory: (id: string) => id === 'env-a' ? dir : undefined },
+    } as never)
+    expect(face.list()).toEqual([{ id: project.id, title: project.title, path: dir }])
+    const store = await storeWith(task({ status: trigger === 'comment' ? 'in_review' : 'todo', isolation: 'none' }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces: { ...workspaces, get: face.get }, events: fakeEvents(), now: Date.now })
+    try {
+      expect(await svc.run('t-run', trigger)).toMatchObject({ ok: true })
+      expect(agents.created[0]?.cwd).toBe(dir)
+      agents.idle()
+      await waitFor(() => store.get('t-run')?.executions[0]?.outcome === 'succeeded')
+    } finally { svc.dispose() }
+  })
+
+  it.each([undefined, '', '   ', 'relative'])('rejects workspace path %j before claiming or starting a session (#140)', async path => {
+    const store = await storeWith(task({ isolation: 'worktree' }))
+    const before = store.get('t-run')
+    const agents = fakeAgents()
+    const git = fakeGit({})
+    const svc = new ExecutionService({
+      store, agents, git, events: fakeEvents(), now: Date.now,
+      workspaces: { ...workspaces, get: id => ({ id, path: path as string }) },
+    })
+    try {
+      expect(await svc.run('t-run', 'manual')).toMatchObject({ ok: false, error: expect.stringContaining('workspace path') })
+      expect(store.get('t-run')).toEqual(before)
+      expect(git.detectCalls).toEqual([])
+      expect(agents.created).toEqual([])
+    } finally { svc.dispose() }
+  })
+
   it('admits a team projection once through the runner-only entry', async () => {
     const store = await storeWith(task({ teamProjection: true }), task({ id: 'ordinary' }))
     const agents = fakeAgents()

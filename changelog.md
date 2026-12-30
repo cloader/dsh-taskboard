@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+### 0.11.2 — 2026-12-30
+
+- **修复 DSH 0.4 新建执行会话的历史加载失败**。看板使用工作区默认环境的主目录创建会话，兼容旧版 DSH 的项目路径。无法取得绝对路径时，任务会在认领和创建会话前停止，并提示检查工作区（[#140](https://github.com/cloader/dsh-taskboard/issues/140)）。
+- **新增工作区后无需刷新页面**。打开看板时会重新读取项目列表。在支持工作区通知的 DSH 上，已打开的表单也会同步新增项目。首个项目到达时自动选中，后续新增项目保留草稿和原选择。已选项目被移除时，需要重新选择才能提交。
+- **升级提示**。更新至 `0.11.2` 后重启 `dsh web` 并刷新浏览器。本次修复只影响新建会话，不会迁移或改写缺少工作目录（`cwd`）的历史会话。
+- **验证范围**。Windows 11、Node.js 24.24.0 下通过类型检查、构建和 964 项测试。在本机 DSH Web 0.4.0-rc.2 上使用模拟模型回复，验证了双击卡片查看历史、重启后重新打开同一会话，以及两个页面间的项目同步。旧版 DSH 接口通过模拟测试覆盖。
+
+**English**
+
+- **Restore history for new task sessions on DSH 0.4**. Taskboard starts sessions in the main directory of the workspace’s default environment and still supports the project path on older DSH versions. If no absolute path is available, the run stops before claiming the task or creating a session and reports a workspace error ([#140](https://github.com/cloader/dsh-taskboard/issues/140)).
+- **See new workspaces without reloading the page**. Opening the board refreshes the project list. On hosts that support workspace notifications, an open form also picks up new projects. It selects the first project when it arrives and keeps your draft and selection as more projects appear. If the selected project is removed, choose another before submitting.
+- **After upgrading** to `0.11.2`, restart `dsh web` and refresh the browser. The fix applies to new sessions only. It leaves existing sessions with a missing working directory (`cwd`) untouched.
+- **Verification**. Type checking, the build and 964 tests passed on Windows 11 with Node.js 24.24.0. With simulated model responses on a local DSH Web 0.4.0-rc.2 host, we verified opening history by double-clicking a card, reopening the same session after a restart, and syncing projects across two tabs. Tests used simulated interfaces for older DSH versions.
+
 ### 0.11.1 — 2026-12-29
 
 - **定时队列自动恢复**。任务结束后，如果执行结果写入失败或宿主未收到写入确认，四次快速重试后会继续错峰复核，间隔最长 5 分钟。确认台账已记录最终结果后释放并发名额，不重复执行任务（[#138](https://github.com/cloader/dsh-taskboard/issues/138)）。
