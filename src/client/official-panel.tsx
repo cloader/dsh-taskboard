@@ -32,10 +32,32 @@ export interface MountContextFace {
 const PANEL_ROW_ORDER = 10
 // ------------------------------------------------------------------ page
 
+interface WorkspaceSource {
+  getSnapshot(): { items?: readonly { workspaceId: string; title: string; path?: string; defaultEnvironmentId?: string }[] }
+  subscribe?(listener: () => void): () => void
+}
+
 /** Build the board page; the host renderer owns its React root. */
-function makeBoardPage(controller: BoardController): (props: Record<string, unknown>) => React.ReactNode {
+function makeBoardPage(ctx: MountContextFace, controller: BoardController): (props: Record<string, unknown>) => React.ReactNode {
   return function BoardPage(): React.ReactNode {
     const ref = React.useRef<HTMLDivElement>(null)
+    React.useEffect(() => {
+      // The controller outlives the panel. Reconcile on entry even when the
+      // host has no observable list or startup's empty-list retries expired.
+      void controller.refreshWorkspaces()
+      const list = (ctx.get?.('workspaces') as { list?: WorkspaceSource } | undefined)?.list
+      if (!list?.subscribe) return
+      // Pinning/archiving sessions also invalidates this source.
+      const key = () => JSON.stringify(list.getSnapshot().items?.map(ws =>
+        [ws.workspaceId, ws.title, ws.path, ws.defaultEnvironmentId]))
+      let previous = key()
+      return list.subscribe(() => {
+        const next = key()
+        if (next === previous) return
+        previous = next
+        void controller.refreshWorkspaces()
+      })
+    }, [])
     React.useLayoutEffect(() => {
       if (ref.current !== null) return installWindowInset(ref.current)
     }, [])
@@ -145,7 +167,7 @@ export function mountBoardPanel(ctx: MountContextFace, controller: BoardControll
     const layout = ctx.get?.('layout') as LayoutServiceFace | undefined
     controller.installCloseRequester(() => { layout?.selectPanel(null) })
     disposers.push(() => { controller.installCloseRequester(undefined) })
-    const page = makeBoardPage(controller) as unknown as (props: never) => React.ReactNode
+    const page = makeBoardPage(ctx, controller) as unknown as (props: never) => React.ReactNode
     disposers.push(slots.inject('main', () => slots.register(
       { name: 'main', key: OFFICIAL_PANEL_ID }, page,
     )))

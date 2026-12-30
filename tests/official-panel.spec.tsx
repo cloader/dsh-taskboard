@@ -9,6 +9,7 @@ import { mountBoardPanel, OFFICIAL_PANEL_ID } from '../src/client/official-panel
 import { disposeI18n, setLocalePreference } from '../src/client/i18n/runtime.ts'
 import { injectStyles, STYLES } from '../src/client/styles.ts'
 import type { TaskRecord } from '../src/shared/protocol.ts'
+import type { WorkspaceView } from '../src/shared/api.ts'
 import { waitFor } from './wait-for.ts'
 
 const cleanups: Array<() => void> = []
@@ -24,9 +25,10 @@ afterEach(() => {
 
 function fixture(deferred = false, failOn?: string) {
   let tasks: TaskRecord[] = []
+  const workspaces = vi.fn(async (): Promise<WorkspaceView[]> => [])
   const controller = new BoardController({
     state: async () => ({ schemaVersion: 1, revision: 1, tasks }),
-    workspaces: async () => [], templates: async () => ({ templates: [] }),
+    workspaces, templates: async () => ({ templates: [] }),
     stream: () => () => {},
   } as never)
   cleanups.push(() => controller.dispose())
@@ -49,8 +51,8 @@ function fixture(deferred = false, failOn?: string) {
     },
   }
   const selectPanel = vi.fn()
-  const ctx = { get: (key: string) => key === 'slots' ? slots : key === 'layout' ? { selectPanel } : undefined }
-  return { controller, records, pending, removed, selectPanel, ctx,
+  const ctx = { get: (key: string): unknown => key === 'slots' ? slots : key === 'layout' ? { selectPanel } : undefined }
+  return { controller, records, pending, removed, selectPanel, ctx, workspaces,
     tasks: (next: TaskRecord[]) => { tasks = next },
     mount: () => {
       const dispose = mountBoardPanel(ctx, controller)
@@ -59,6 +61,75 @@ function fixture(deferred = false, failOn?: string) {
     },
   }
 }
+
+it('fetches projects on entry even if a stale startup request is still pending', async () => {
+  const f = fixture()
+  let finish!: (value: WorkspaceView[]) => void
+  f.workspaces.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const startup = f.controller.refresh()
+  await waitFor(() => f.workspaces.mock.calls.length === 1)
+  const first = { id: 'first', title: 'First', path: '/first', sessionCount: 0 }
+  f.workspaces.mockResolvedValue([first])
+  f.mount()
+  const root = createRoot(document.createElement('div'))
+  cleanups.push(() => root.unmount())
+  root.render(React.createElement(f.records.get('main')!.component))
+  await waitFor(() => f.controller.getSnapshot().workspaces.length === 1)
+  f.controller.setWorkspaceFilter(first.id)
+  finish([])
+  await startup
+  expect(f.controller.getSnapshot().workspaces).toEqual([first])
+  expect(f.controller.getSnapshot().filters.workspaceId).toBe(first.id)
+})
+
+it('follows workspace additions with the form open without resetting a manual project choice', async () => {
+  document.documentElement.lang = 'zh-CN'
+  setLocalePreference('zh')
+  const f = fixture()
+  const projects: WorkspaceView[] = []
+  const listeners = new Set<() => void>()
+  const list = {
+    getSnapshot: () => ({ items: projects.map(p => ({ workspaceId: p.id, title: p.title })) }),
+    subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn) } },
+  }
+  const notify = () => listeners.forEach(fn => fn())
+  const get = f.ctx.get
+  f.ctx.get = key => key === 'workspaces' ? { list } : get(key)
+  f.workspaces.mockImplementation(async () => [...projects])
+  f.mount()
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(() => root.unmount())
+  f.controller.newFromTemplate({ title: 'Keep this draft' })
+  root.render(React.createElement(f.records.get('main')!.component))
+  const field = () => Array.from(host.querySelectorAll('label')).find(el =>
+    el.querySelector('.dsh-atb-field-label')?.textContent?.startsWith('项目'))?.querySelector('select')
+  await waitFor(() => field()?.options.length === 0 && listeners.size === 1)
+  projects.push({ id: 'first', title: 'First', path: '/first', sessionCount: 0 })
+  notify()
+  await waitFor(() => field()?.value === 'first')
+  const create = () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === '创建任务')
+  await waitFor(() => create()?.disabled === false)
+  projects.push({ id: 'second', title: 'Second', path: '/second', sessionCount: 0 })
+  notify()
+  await waitFor(() => field()?.options.length === 2)
+  field()!.value = 'second'
+  field()!.dispatchEvent(new Event('change', { bubbles: true }))
+  projects[0]!.title = 'Renamed'
+  notify()
+  await waitFor(() => field()?.options[0]?.text === 'Renamed')
+  expect(field()?.value).toBe('second')
+  const count = f.workspaces.mock.calls.length
+  notify()
+  expect(f.workspaces).toHaveBeenCalledTimes(count)
+  projects.pop()
+  notify()
+  await waitFor(() => create()?.disabled === true)
+  expect(field()?.selectedOptions[0]?.text).toBe('请选择项目')
+  root.unmount()
+  expect(listeners.size).toBe(0)
+})
 
 it('registers one sidebar row and one main page, with host-owned closing and cleanup', () => {
   const f = fixture()

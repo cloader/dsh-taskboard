@@ -182,9 +182,16 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
   const [description, setDescription] = useState(task?.description ?? prefill?.description ?? '')
   const [prompt, setPrompt] = useState(task?.prompt ?? prefill?.prompt ?? '')
   // Project default (#56): board filter → configured default project → first registered.
-  const [workspaceId, setWorkspaceId] = useState(
-    initialWorkspaceId({ editing: task?.workspaceId, filter: state.filters.workspaceId, settings: state.ledger.settings, workspaces: state.workspaces }),
-  )
+  const defaultProject = initialWorkspaceId({
+    editing: task?.workspaceId, filter: state.workspaces.length ? state.filters.workspaceId : undefined,
+    settings: state.ledger.settings, workspaces: state.workspaces,
+  })
+  const [workspaceId, setWorkspaceId] = useState(defaultProject)
+  // A create form can open before its first project arrives. Keep the
+  // controlled value in sync with the option the browser displays.
+  useEffect(() => {
+    if (!editing && workspaceId === '' && defaultProject !== '') setWorkspaceId(defaultProject)
+  }, [editing, workspaceId, defaultProject])
   const [urgency, setUrgency] = useState<Urgency>(task?.urgency ?? (prefill?.urgency === 'urgent' || prefill?.urgency === 'relaxed' ? prefill.urgency : 'normal'))
   const initExec = task?.execution ?? prefill?.execution
   // A scheduled one-shot whose trigger is fully consumed (runAt/queuedRunAt/
@@ -334,7 +341,8 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
   const preserveOneShot = editing && mode === 'once' && liveOneShotAt !== undefined
     && runAt === initialRunAt && sessionChoice === initialSessionChoice && workspaceId === task.workspaceId
   const runAtBad = mode === 'once' && !preserveOneShot && (runAt === '' || Number.isNaN(runAtMs) || runAtMs <= Date.now())
-  const valid = title.trim().length > 0 && workspaceId !== '' && !cronBad && !runAtBad
+  const workspace = state.workspaces.find(ws => ws.id === workspaceId)
+  const valid = title.trim().length > 0 && workspace !== undefined && !cronBad && !runAtBad
     && (mode === 'claim' || !sessionChoice.startsWith('selected:') || (!sessionsLoading && projectSessions.some(s => s.id === sessionChoice.slice('selected:'.length))))
 
   /** Execution payload for submit: claim | periodic (cron) | one-shot (runAt ISO). */
@@ -358,7 +366,6 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
   // branch and its baseline depend on the choice — plan §3.1).
   const isolationLocked = editing && ((task.executions?.length ?? 0) > 0 || task.status === 'in_progress')
   const gitOk = controller.gitAvailable(workspaceId)
-  const workspace = state.workspaces.find(ws => ws.id === workspaceId)
   const probeWarning = workspace?.degraded
     ? t(workspace.degradedReason === 'timeout' ? 'form.iso.probeTimeout' : 'form.iso.probeError')
     : undefined
@@ -533,7 +540,7 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
   const hint = !valid
     ? (title.trim().length === 0
         ? t('form.hint.needTitle')
-        : workspaceId === ''
+        : workspace === undefined
           ? t('form.hint.needProject')
           : runAtBad ? t('form.hint.runAtBad') : t('form.hint.cronBad'))
     : mode === 'periodic' && nextRun !== null
@@ -587,6 +594,7 @@ export function TaskFormModal({ controller, task }: { controller: BoardControlle
             <div className="dsh-atb-form-subgrid">
               <Field label={t('form.field.project')} required>
                 <select value={workspaceId} onChange={e => { setWorkspaceId(e.target.value); setBlockedBy([]); setSessionChoice('fresh'); setProjectSessions([]) }}>
+                  {workspaceId !== '' && !workspace && <option value={workspaceId} disabled>{t('form.hint.needProject')}</option>}
                   {state.workspaces.map(ws => <option key={ws.id} value={ws.id}>{ws.title || ws.path}</option>)}
                 </select>
               </Field>
