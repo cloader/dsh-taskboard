@@ -219,6 +219,10 @@ Use "⬇ JSON" in the toolbar to back up the ledger, or export the task list as 
 **No "Task Board" entry in the sidebar?**
 Refresh the page. Still nothing? Confirm the plugin is installed in the current profile and restart `dsh web` (the host half loads at process start). All three shell generations are supported: `data-pane` (dev), hashed class names (official layout, since 0.4.2), and the DSH Desktop non-compat extended frame (since 0.5.2).
 
+**Why does double-clicking a card on DSH 0.4 show `session/not-found` when loading history?**
+
+Earlier Taskboard versions could create sessions without a working directory (`cwd`). Upgrade to Taskboard 0.11.2 or later, restart `dsh web`, refresh the page and try a new read-only task. The upgrade leaves existing sessions unchanged. If only older sessions fail to open, back up your DSH data first and avoid editing session files directly. See [#140](https://github.com/cloader/dsh-taskboard/issues/140).
+
 **Where is task data stored? How do I back it up?**
 See [Configuration & Data](#configuration--data). "⬇ JSON" exports and restores the ledger; image attachments also require a backup of the `dsh-taskboard-assets/` folder.
 
@@ -291,6 +295,12 @@ ZenTao and TAPD credentials remain in the host-only plaintext `dsh-taskboard-ext
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.11.2
+
+- **Restore history for new task sessions on DSH 0.4**. Taskboard starts sessions in the main directory of the workspace’s default environment and still supports the project path on older DSH versions. If no absolute path is available, the run stops before claiming the task or creating a session and reports a workspace error ([#140](https://github.com/cloader/dsh-taskboard/issues/140)).
+- **See new workspaces without reloading the page**. Opening the board refreshes the project list. On hosts that support workspace notifications, an open form also picks up new projects. It selects the first project when it arrives and keeps your draft and selection as more projects appear. If the selected project is removed, choose another before submitting.
+- **After upgrading** to `0.11.2`, restart `dsh web` and refresh the browser. The fix applies to new sessions only. It leaves existing sessions with a missing working directory (`cwd`) untouched.
 
 ### 0.11.1
 

@@ -223,6 +223,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=dsh-taskboard-tea
 **侧边栏没有「任务看板」入口？**
 刷新页面；仍没有则确认插件已装进当前 profile 并重启 `dsh web`（宿主半区在进程启动时加载）。三代 shell 均支持：`data-pane`（dev）、哈希类名（官方布局，0.4.2 起）、DSH Desktop 非兼容 extended frame（0.5.2 起）。
 
+**在 DSH 0.4 里双击卡片，为什么提示历史加载失败（`session/not-found`）？**
+
+旧版看板可能在创建会话时漏写工作目录（`cwd`）。更新到看板 0.11.2 或更高版本，重启 `dsh web` 并刷新页面，再用一张新的只读任务卡验证。升级会保留旧会话原样。若只有旧会话打不开，请先备份 DSH 数据，避免直接改写会话文件。详见 [#140](https://github.com/cloader/dsh-taskboard/issues/140)。
+
 **任务数据存在哪？怎么备份？**
 见[配置与数据](#配置与数据)。GUI「⬇ JSON」可导出、恢复台账；图片附件还需备份 `dsh-taskboard-assets/` 文件夹。
 
@@ -299,6 +303,12 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 接口依据：[项目需求](https://www.zentao.net/book/api/692.html)、[执行需求](https://www.zentao.net/book/api/693.html)、[项目下执行清单](https://www.zentao.net/book/api/710.html)、[执行任务](https://www.zentao.net/book/api/715.html)。
 
 ## 升级日志
+
+### 0.11.2
+
+- **修复 DSH 0.4 新建执行会话的历史加载失败**。看板使用工作区默认环境的主目录创建会话，兼容旧版 DSH 的项目路径。无法取得绝对路径时，任务会在认领和创建会话前停止，并提示检查工作区（[#140](https://github.com/cloader/dsh-taskboard/issues/140)）。
+- **新增工作区后无需刷新页面**。打开看板时会重新读取项目列表。在支持工作区通知的 DSH 上，已打开的表单也会同步新增项目。首个项目到达时自动选中，后续新增项目保留草稿和原选择。已选项目被移除时，需要重新选择才能提交。
+- **升级提示**。更新至 `0.11.2` 后重启 `dsh web` 并刷新浏览器。本次修复只影响新建会话，不会迁移或改写缺少工作目录（`cwd`）的历史会话。
 
 ### 0.11.1
 
