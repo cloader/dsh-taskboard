@@ -11,6 +11,7 @@
  *
  * @module dsh-taskboard/host/execution
  */
+import { isAbsolute } from 'node:path'
 import {
   branchNameModeOf,
   branchNamePrefixOf,
@@ -626,8 +627,10 @@ export class ExecutionService {
       return { ok: false, error: `no task ${taskId}` }
     }
     const workspace = this.deps.workspaces.get(task.workspaceId)
-    if (workspace === undefined) {
-      return { ok: false, error: `unknown workspace ${task.workspaceId}` }
+    // History rejects sessions without a cwd. Fail before claiming the task,
+    // preparing a worktree or trying to reuse a session (#140).
+    if (workspace === undefined || typeof workspace.path !== 'string' || !isAbsolute(workspace.path)) {
+      return { ok: false, error: `unknown workspace or invalid workspace path: ${task.workspaceId}` }
     }
 
     const executionId = newExecutionId()
@@ -799,12 +802,9 @@ export class ExecutionService {
     // 2. Create or resume the agent+session inside the task's project, carrying
     //    the pinned model — or the deployment default when unpinned (the
     //    persona template renders {{model}}, so the session always needs one).
-    //    The session cwd is ALWAYS the project root: DSH's session model
-    //    requires cwd === the workspace path EXACTLY (attachSession validates
-    //    it, the sidebar groups by it, and the file sandbox takes it as the
-    //    workspace-write boundary) — a subdirectory cwd (the worktree) breaks
-    //    all three. The worktree is instead handed to the agent explicitly in
-    //    the framing line below.
+    //    Use the project root as cwd (the default environment's main directory
+    //    on DSH 0.4+). Older hosts validate it on attach. The worktree is
+    //    handed to the agent explicitly in the framing line below.
     //    Preset composition (0.3.3): resolve BEFORE creation so the header
     //    snapshots `agentPreset` and the setup callback mounts the preset's
     //    tools/persona into the agent's scope. undefined composeAgent (or an
