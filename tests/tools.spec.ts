@@ -21,6 +21,40 @@ const workspaces: WorkspaceFace = {
   list: () => [{ id: 'ws-a', path: '/proj/a', title: 'A' }],
 }
 
+describe('workspaceFace (#140)', () => {
+  it('reads legacy path and title getters without an environment store', () => {
+    class Project {
+      id = 'ws-a'
+      get path() { return dir }
+      get title() { return 'A' }
+    }
+    const project = new Project()
+    const face = workspaceFace({ get: () => project, list: () => [project] } as never)
+    const expected = { id: 'ws-a', title: 'A', path: dir }
+    expect(face.get('ws-a')).toEqual(expected)
+    expect(face.list()).toEqual([expected])
+  })
+
+  it('isolates unavailable environments without falling back to a stale path', () => {
+    const projects = ['missing', 'empty', 'valid'].map(id => ({
+      id, title: id, defaultEnvironmentId: 'env-' + id, path: join(dir, 'stale'),
+    }))
+    const face = workspaceFace({
+      get: (id: string) => projects.find(p => p.id === id),
+      list: () => projects,
+      environments: {
+        mainDirectory(id: string) {
+          if (id === 'env-missing') throw new Error('unknown environment')
+          return id === 'env-valid' ? dir : ''
+        },
+      },
+    } as never)
+    expect(face.get('missing')).toBeUndefined()
+    expect(face.get('empty')).toBeUndefined()
+    expect(face.list()).toEqual([{ id: 'valid', title: 'valid', path: dir }])
+  })
+})
+
 /** Reject undefined-valued own properties anywhere in a tool output. */
 function assertLossless(value: unknown, path = '$'): void {
   if (value === null || typeof value !== 'object') return

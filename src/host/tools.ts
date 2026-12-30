@@ -24,6 +24,7 @@ import { applyHumanWaitingPatch, humanWaiting } from '../shared/human-wait.ts'
  *
  * @module dsh-taskboard/host/tools
  */
+import { isAbsolute } from 'node:path'
 import type { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 import { defineTool } from './sdk.ts'
 import {
@@ -189,8 +190,26 @@ export interface WorkspaceFace {
 
 /** Adapt the real registry to the narrow face. */
 export function workspaceFace(registry: WorkspaceRegistry): WorkspaceFace {
-  // Explicit field mapping: Workspace entities expose path/title as prototype
-  // getters, which JSON.stringify skips (own enumerable properties only).
+  // DSH 0.4 moved the project root from Workspace.path to its default
+  // environment. Keep the older SDK as the compile-time baseline (#140).
+  const { environments } = registry as WorkspaceRegistry & {
+    environments?: { mainDirectory(id: string): string }
+  }
+  function project(ws: { id: string; title: string; path?: string; defaultEnvironmentId?: string }) {
+    // Read the current primary directory on every lookup. A broken environment
+    // must never send a session or Git operation to a stale or relative path.
+    let path: string | undefined
+    try {
+      path = ws.defaultEnvironmentId === undefined
+        ? ws.path
+        : environments?.mainDirectory(ws.defaultEnvironmentId)
+    } catch (error) {
+      console.warn(`[dsh-taskboard] cannot resolve workspace path for ${ws.id}:`, error)
+      return undefined
+    }
+    if (typeof path !== 'string' || !isAbsolute(path)) return undefined
+    return { id: ws.id, path, title: ws.title }
+  }
   return {
     resolveByPath: async (path) => {
       const ws = await registry.resolveByPath(path as never)
@@ -198,9 +217,9 @@ export function workspaceFace(registry: WorkspaceRegistry): WorkspaceFace {
     },
     get: id => {
       const ws = registry.get(id as never)
-      return ws === undefined ? undefined : { id: ws.id, path: ws.path, title: ws.title }
+      return ws === undefined ? undefined : project(ws)
     },
-    list: () => registry.list().map(ws => ({ id: ws.id, path: ws.path, title: ws.title })),
+    list: () => registry.list().map(project).filter(ws => ws !== undefined),
     sessionIds: id => {
       const ws = registry.get(id as never)
       if (ws === undefined) return undefined
