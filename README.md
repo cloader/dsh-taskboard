@@ -266,15 +266,19 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=dsh-taskboard-tea
 
 ## 开发
 
+源码开发使用 Node.js 24.9+ 与 `package.json` 中指定的 pnpm 版本；锁文件为 `pnpm-lock.yaml`。可用 mise 安装工具，也可单独安装对应版本的 pnpm。已发布插件依旧由 `dsh plugin` 从 npm 安装，使用者不需要安装 pnpm。
+
 ```bash
 git clone https://github.com/cloader/dsh-taskboard.git
 cd dsh-taskboard
-npm install && npm run build    # host ESM + client CJS 双构建
-npm test                        # vitest 全量（含真实 git 镜像集成测试）
+pnpm install --frozen-lockfile && pnpm run build    # host ESM + client CJS 双构建
+pnpm test                       # vitest 全量（含真实 git 镜像集成测试）
 node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 + 续跑 + diff 查看器）
 ```
 
-`npm run build` 在构建前清理 `lib/` 的旧产物，再生成 host ESM 和客户端注册模块 `lib/client.js`。`npm run build:host`、`npm run build:client` 只重建对应部分并保留另一部分产物；发布前请运行完整构建。
+`pnpm run build` 在构建前清理 `lib/` 的旧产物，再生成 host ESM 和客户端注册模块 `lib/client.js`。`pnpm run build:host`、`pnpm run build:client` 只重建对应部分并保留另一部分产物；发布前请运行完整构建。
+
+在 Git Worktree 中分别运行 `pnpm install --frozen-lockfile --prefer-offline`，共享 pnpm 的内容仓库，不共享整套 `node_modules`。全局虚拟仓库是可选加速项，未默认启用；每个 Worktree 保持自己的依赖解析与构建产物。
 
 本地开发时，先完成构建，再用 `dsh plugin --profile web add "link:/path/to/dsh-taskboard"` 挂载本地仓库。修改客户端后重新构建并刷新页面；修改宿主侧代码后还需重启 `dsh web`。
 

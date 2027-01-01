@@ -23,7 +23,7 @@ Jira 集成随任务看板插件一起提供，不需要单独的包。
 dsh plugin --profile web add dsh-taskboard
 
 # 从本地仓库（开发）
-cd dsh-taskboard && npm ci && npm run build
+cd dsh-taskboard && pnpm install --frozen-lockfile && pnpm run build
 dsh plugin --profile web add link:/绝对路径/dsh-taskboard
 ```
 

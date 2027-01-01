@@ -60,6 +60,8 @@ describe('client half', () => {
     vi.unstubAllGlobals()
   })
 
+  // The first dynamic import cold-transforms the full UI dependency graph.
+  // Allow a bounded setup deadline on cold Worktrees and slower CI runners.
   it('apply() registers the host panel and disposes the client services', async () => {
     vi.stubGlobal('fetch', fetchMock)
     vi.stubGlobal('EventSource', EventSourceMock as unknown as typeof EventSource)
@@ -99,7 +101,7 @@ describe('client half', () => {
 
     // Explicit dispose through the captured disposers.
     for (const fn of disposers) (fn as () => void)()
-  })
+  }, 15_000)
 
   it('stylesheet is ownership-tagged, idempotent, and re-attaches after removal', async () => {
     const { injectStyles } = await import('../src/client/styles.ts')
