@@ -1,4 +1,4 @@
-# build output (regenerate with npm run build; packed into the npm tarball
+# build output (regenerate with pnpm run build; packed into the npm tarball
 # via the "files" field — prepublishOnly builds it fresh on publish)
 lib/
 

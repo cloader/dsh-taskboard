@@ -1,0 +1,4 @@
+# Keep the project-local virtual store by default. Worktrees still share
+# pnpm's content-addressable store; global virtual store is opt-in.
+allowBuilds:
+  esbuild@0.28.2: true

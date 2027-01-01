@@ -1,5 +1,10 @@
 # 更新日志 / Changelog
 
+### 未发布 / Unreleased
+
+- **开发工具链迁移**：源码构建与 CI 使用固定版本 pnpm，采用 `pnpm-lock.yaml`；保留 npm 上的插件发布及 DSH 安装方式。Git Worktree 独立安装并共享内容仓库，不默认开启全局虚拟仓库。
+- **Development toolchain**: source builds and CI use pinned pnpm and `pnpm-lock.yaml`. npm distribution and DSH plugin installation are unchanged. Git worktrees install independently while sharing the content store; the global virtual store stays opt-in.
+
 ### 0.11.2 — 2026-12-30
 
 - **修复 DSH 0.4 新建执行会话的历史加载失败**。看板使用工作区默认环境的主目录创建会话，兼容旧版 DSH 的项目路径。无法取得绝对路径时，任务会在认领和创建会话前停止，并提示检查工作区（[#140](https://github.com/cloader/dsh-taskboard/issues/140)）。

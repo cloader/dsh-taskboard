@@ -262,15 +262,19 @@ The 0.6.6 fix reserves space below the native caption controls based on the boar
 
 ## Development
 
+Source development uses Node.js 24.9+ and the pnpm version pinned in `package.json`, with `pnpm-lock.yaml` as the lockfile. Use mise or install the pinned pnpm version separately. Published plugins are still installed from npm via `dsh plugin`; end users do not need pnpm.
+
 ```bash
 git clone https://github.com/cloader/dsh-taskboard.git
 cd dsh-taskboard
-npm install && npm run build    # dual build: host ESM + client CJS
-npm test                        # full vitest suite (including real-git mirror integration tests)
+pnpm install --frozen-lockfile && pnpm run build    # dual build: host ESM + client CJS
+pnpm test                       # full vitest suite (including real-git mirror integration tests)
 node tests/manual-git-e2e.mjs   # real-git end-to-end manual test (full worktree chain + resume + diff viewer)
 ```
 
-`npm run build` cleans stale files from `lib/` before generating the host ESM modules and the client registration module, `lib/client.js`. `npm run build:host` and `npm run build:client` rebuild only their respective half and preserve the other half's output; run the full build before publishing.
+`pnpm run build` cleans stale files from `lib/` before generating the host ESM modules and the client registration module, `lib/client.js`. `pnpm run build:host` and `pnpm run build:client` rebuild only their respective half and preserve the other half's output; run the full build before publishing.
+
+In each Git worktree, run `pnpm install --frozen-lockfile --prefer-offline` to share the content store without sharing the whole `node_modules` directory. The global virtual store is optional and not enabled by default; each worktree retains its own dependency resolution and build outputs.
 
 For local development, build first, then link the local repository with `dsh plugin --profile web add "link:/path/to/dsh-taskboard"`. Rebuild and refresh the page after client changes; host-side changes also require restarting `dsh web`.
 
