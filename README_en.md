@@ -223,6 +223,10 @@ Refresh the page. Still nothing? Confirm the plugin is installed in the current 
 
 Earlier Taskboard versions could create sessions without a working directory (`cwd`). Upgrade to Taskboard 0.11.2 or later, restart `dsh web`, refresh the page and try a new read-only task. The upgrade leaves existing sessions unchanged. If only older sessions fail to open, back up your DSH data first and avoid editing session files directly. See [#140](https://github.com/cloader/dsh-taskboard/issues/140).
 
+**How is permanent session deletion on DSH 0.4.1-alpha.2 different from archiving?**
+
+Starting with Taskboard 0.11.3, after the host confirms permanent deletion, affected cards no longer navigate to the deleted session and scheduled reuse can establish a new session. Cards, execution reports, comments and worktrees are retained; tasks are not automatically accepted or archived. Taskboard cannot restore DSH's deleted history. Legacy archival behavior is unchanged. Pre-existing stale references are not migrated automatically.
+
 **Where is task data stored? How do I back it up?**
 See [Configuration & Data](#configuration--data). "⬇ JSON" exports and restores the ledger; image attachments also require a backup of the `dsh-taskboard-assets/` folder.
 
@@ -299,6 +303,13 @@ ZenTao and TAPD credentials remain in the host-only plaintext `dsh-taskboard-ext
 Real-deployment validation on 2026-10-16 read 4 Bugs, 4 linked Stories and 8 Tasks in project mode, with corresponding execution results. Each mode imported 2 Bugs and 2 Tasks for admin; repeat scans created or updated nothing. No Stories were assigned to that account, so assigned Story imports remain covered by mock tests. Only temporary local ledgers were written; tracker business data was not changed.
 
 ## Changelog
+
+### 0.11.3
+
+- **Support permanent session deletion on DSH 0.4.1-alpha.2** ([#144](https://github.com/cloader/dsh-taskboard/pull/144)). Release Taskboard-owned Agent handles on the new stop event, including settled but resumable sessions. Detach deleted-session navigation and scheduled reuse only after confirmed deletion. Keep cards, comments, execution reports and worktrees without automatically accepting or archiving tasks. Legacy session archival behavior is unchanged.
+- **Use pnpm for development** ([#143](https://github.com/cloader/dsh-taskboard/pull/143)). Pin the package manager and lockfile; install each Git worktree independently while sharing the content store. npm distribution and DSH plugin installation are unchanged; end users do not need pnpm.
+- **Stabilize scheduler regression tests** ([#145](https://github.com/cloader/dsh-taskboard/pull/145)). Await actual timer-triggered scheduling and durable ledger writes, with a delayed-finalization regression; production scheduling policy is unchanged.
+- **After upgrading** to `0.11.3`, restart `dsh web` and refresh the browser. Permanent deletion removes DSH session history; confirm backups first. This update does not migrate pre-existing stale session references or reconcile deletion events missed during an abnormal host exit.
 
 ### 0.11.2
 

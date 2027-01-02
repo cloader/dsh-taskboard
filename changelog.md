@@ -1,12 +1,20 @@
 # 更新日志 / Changelog
 
-### 未发布 / Unreleased
-- **DSH 0.4.1-alpha.2 会话删除兼容**：按新版会话停止事件释放本插件拥有的 Agent（包括已结算、仍可续聊的会话），仅在永久删除确认后解除卡片导航和定时复用关联；保留任务、评论、报告及工作树，不自动验收或归档。旧版归档逻辑不变。
-- **DSH 0.4.1-alpha.2 session deletion**: release plugin-owned Agent handles on the new stop event, including settled but resumable sessions. Detach navigation and scheduled reuse only after confirmed deletion, retaining cards, comments, reports and worktrees without automatic acceptance or archival. Legacy archive behavior is unchanged.
+### 0.11.3 — 2027-01-02
 
+- **兼容 DSH 0.4.1-alpha.2 永久删除会话**（[#144](https://github.com/cloader/dsh-taskboard/pull/144)）。新版停止事件会释放看板拥有的 Agent（包括已结算、仍可续聊的会话）；收到永久删除确认后解除已删除会话的卡片导航与定时复用关联。保留任务、评论、执行报告及 Worktree，不自动验收或归档；旧版会话归档行为不变。
+- **开发工具链改用 pnpm**（[#143](https://github.com/cloader/dsh-taskboard/pull/143)）。固定版本与锁文件，Git Worktree 独立安装并共享内容仓库。npm 插件发布和 DSH 安装方式不变，用户无需安装 pnpm。
+- **提高调度回归测试稳定性**（[#145](https://github.com/cloader/dsh-taskboard/pull/145)）。等待计时器触发的实际调度和台账写入完成，增加延迟结算回归；不改变生产调度策略。
+- **升级提示**。更新至 `0.11.3` 后重启 `dsh web` 并刷新浏览器。永久删除会清除 DSH 的会话历史，请先确认备份；本次不迁移旧的失效会话引用，也不补偿宿主异常退出时未收到的删除事件。
+- **验证范围**。Linux GitHub CI（Node.js 24/26）各通过 975 项测试、类型检查、构建及真实 Git E2E；真实 DSH Web 0.4.1-alpha.2 与 0.4.0-rc.2 宿主使用本地确定性模型完成普通/Worktree、冷启动历史、新版热删/运行中删除/冷删除、定时复用以及旧版归档等相关回归。未用本次补丁重新实测所有 0.3.x/更早版本或 Windows Desktop。
 
-- **开发工具链迁移**：源码构建与 CI 使用固定版本 pnpm，采用 `pnpm-lock.yaml`；保留 npm 上的插件发布及 DSH 安装方式。Git Worktree 独立安装并共享内容仓库，不默认开启全局虚拟仓库。
-- **Development toolchain**: source builds and CI use pinned pnpm and `pnpm-lock.yaml`. npm distribution and DSH plugin installation are unchanged. Git worktrees install independently while sharing the content store; the global virtual store stays opt-in.
+**English**
+
+- **Support permanent session deletion on DSH 0.4.1-alpha.2** ([#144](https://github.com/cloader/dsh-taskboard/pull/144)). Release Taskboard-owned Agent handles on the new stop event, including settled but resumable sessions. Detach deleted-session navigation and scheduled reuse only after confirmed deletion. Keep cards, comments, execution reports and worktrees without automatically accepting or archiving tasks. Legacy session archival behavior is unchanged.
+- **Use pnpm for development** ([#143](https://github.com/cloader/dsh-taskboard/pull/143)). Pin the package manager and lockfile; install each Git worktree independently while sharing the content store. npm distribution and DSH plugin installation are unchanged; end users do not need pnpm.
+- **Stabilize scheduler regression tests** ([#145](https://github.com/cloader/dsh-taskboard/pull/145)). Await actual timer-triggered scheduling and durable ledger writes, with a delayed-finalization regression; production scheduling policy is unchanged.
+- **After upgrading** to `0.11.3`, restart `dsh web` and refresh the browser. Permanent deletion removes DSH session history; confirm backups first. This update does not migrate pre-existing stale session references or reconcile deletion events missed during an abnormal host exit.
+- **Verification**. Linux GitHub CI on Node.js 24 and 26 passed all 975 tests, type checking, builds and real Git E2E. Real DSH Web 0.4.1-alpha.2 and 0.4.0-rc.2 hosts with a deterministic local model covered ordinary/worktree tasks, cold-start history, new deletion flows (including active and cold sessions), scheduled reuse and legacy archival as applicable. Not all 0.3.x/older releases or Windows Desktop were re-tested with this patch.
 
 ### 0.11.2 — 2026-12-30
 
