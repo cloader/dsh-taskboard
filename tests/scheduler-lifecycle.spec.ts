@@ -7,8 +7,9 @@
  * Fake timers drive the scheduler's OWN clock (setInterval face + global
  * setTimeout catchup + the injected `now`), while the ledger stays a REAL
  * TaskStore over a mkdtemp file. Because tick()'s async chain awaits real
- * fs IO, every advance is followed by a real-event-loop pump
- * (`node:timers`'s unfaked setTimeout) so chains settle before asserting.
+ * fs IO, observe and await the actual timer-triggered tick promise before
+ * asserting or advancing into another due window. Never sleep to guess when
+ * a durable write has finished.
  *
  * @module dsh-taskboard/tests/scheduler-lifecycle
  */
@@ -35,24 +36,40 @@ let storeSeq = 0
 let store: InstanceType<typeof TaskStore>
 let scheduler: SchedulerService
 let runs: Array<{ id: string; trigger: 'manual' | 'scheduled' | 'comment' }>
+let timerPasses: Promise<void>[]
 
 /** Real-event-loop delay — immune to vi.useFakeTimers (builtin module ref). */
 function realDelay(ms: number): Promise<void> {
   return new Promise(resolve => { realSetTimeout(resolve, ms) })
 }
 
-/** Pump the REAL loop until `predicate` holds (real fs IO settles here). */
+/** Wait for the throttle phase, not a guessed delay after run() is called. */
 async function waitFor(predicate: () => boolean, budgetMs = 2_000): Promise<boolean> {
-  for (let waited = 0; waited < budgetMs; waited += 5) {
-    if (predicate()) return true
-    await realDelay(5)
-  }
+  const deadline = performance.now() + budgetMs
+  while (!predicate() && performance.now() < deadline) await realDelay(5)
   return predicate()
 }
 
-/** Give any in-flight tick chain real time to finish (negative assertions). */
-async function settle(budgetMs = 100): Promise<void> {
-  for (let waited = 0; waited < budgetMs; waited += 10) await realDelay(10)
+/** Capture the real promises returned by start()'s timer callbacks. */
+function startTrackedScheduler(): void {
+  const tick = scheduler.tick.bind(scheduler)
+  vi.spyOn(scheduler, 'tick').mockImplementation(() => {
+    const pass = tick()
+    timerPasses.push(pass)
+    return pass
+  })
+  scheduler.start()
+}
+
+/** Fire exactly the expected callbacks and drain their real filesystem IO.
+ * A direct scheduler.tick() here would mask a missing timer by starting a
+ * new pass. Await the observed pass instead, without advancing fake time.
+ */
+async function advanceAndDrain(ms: number, expectedTicks = 1): Promise<void> {
+  const before = timerPasses.length
+  await vi.advanceTimersByTimeAsync(ms)
+  expect(timerPasses).toHaveLength(before + expectedTicks)
+  await Promise.all(timerPasses.slice(before))
 }
 
 /** A complete, plausible scheduled task record for the ledger file. */
@@ -121,11 +138,13 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
   vi.setSystemTime(T0)
   runs = []
+  timerPasses = []
 })
 
-afterEach(() => {
-  // Safety net: a failed test must not leak the interval into the next one.
+afterEach(async () => {
+  // Stop timers and drain observed passes before restoring clocks or deleting files.
   scheduler?.dispose()
+  await Promise.allSettled(timerPasses)
   scheduler = undefined as unknown as SchedulerService
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -152,14 +171,17 @@ describe('SchedulerService lifecycle', () => {
     } })
     scheduler.start()
     const pass = scheduler.tick()
-    expect(await waitFor(() => scheduler.diagnostics().phase === 'session')).toBe(true)
-    await vi.advanceTimersByTimeAsync(89_000)
-    expect(log).toHaveBeenCalledTimes(1)
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('slow scheduler phase'), expect.objectContaining({ phase: 'session', taskId: 'held' }))
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(log).toHaveBeenCalledTimes(2)
-    release()
-    await pass
+    try {
+      expect(await waitFor(() => scheduler.diagnostics().phase === 'session')).toBe(true)
+      await vi.advanceTimersByTimeAsync(89_000)
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('slow scheduler phase'), expect.objectContaining({ phase: 'session', taskId: 'held' }))
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(log).toHaveBeenCalledTimes(2)
+    } finally {
+      release()
+      await pass
+    }
     expect(store.get('held')!.execution.dispatchingRunAt).toBeUndefined()
     expect(scheduler.diagnostics()).toMatchObject({ phase: 'idle', dispatched: 1 })
     scheduler.dispose()
@@ -174,17 +196,14 @@ describe('SchedulerService lifecycle', () => {
       inFlight: () => pending, run: vi.fn(),
       diagnostics: () => ({ inFlight: pending, starting: 0, settling: pending, exhausted: pending, recovering: pending, oldestSettlementMs: 0 }),
     } })
-    scheduler.start()
-    await vi.advanceTimersByTimeAsync(3000)
-    await scheduler.tick()
-    await vi.advanceTimersByTimeAsync(57_000)
-    await scheduler.tick()
+    startTrackedScheduler()
+    await advanceAndDrain(3_000)
+    await advanceAndDrain(57_000)
     expect(log).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(10_000)
+    await advanceAndDrain(10_000, 0)
     expect(log).toHaveBeenCalledTimes(2)
     pending = 0
-    await vi.advanceTimersByTimeAsync(60_000)
-    await scheduler.tick()
+    await advanceAndDrain(60_000)
     expect(log).toHaveBeenCalledTimes(2)
   })
 
@@ -307,13 +326,26 @@ describe('SchedulerService lifecycle', () => {
 
     const first = scheduler.tick()
     const overlapping = scheduler.tick()
-    expect(await waitFor(() => runs.length === 1)).toBe(true)
-    await settle(30)
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(await waitFor(() => runs.length === 2)).toBe(true)
-    await settle(30)
-    await vi.advanceTimersByTimeAsync(1_000)
-    await Promise.all([first, overlapping])
+    try {
+      // The throttle timer is installed synchronously on entering this phase.
+      // Completing run(a) alone does not mean its durable finalize has finished.
+      expect(await waitFor(() => scheduler.diagnostics().phase === 'throttle'
+        && scheduler.diagnostics().taskId === 'b')).toBe(true)
+      expect(runs).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(runs).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await waitFor(() => scheduler.diagnostics().phase === 'throttle'
+        && scheduler.diagnostics().taskId === 'c')).toBe(true)
+      expect(runs).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(runs).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await Promise.all([first, overlapping])
+    } finally {
+      scheduler.dispose()
+      await Promise.allSettled([first, overlapping])
+    }
 
     expect(runs.map(run => run.id)).toEqual(['a', 'b', 'c'])
     expect(startedAt).toEqual([T0, T0 + 1_000, T0 + 2_000])
@@ -322,12 +354,12 @@ describe('SchedulerService lifecycle', () => {
   it('start(): the 3s catchup tick runs a due task once and advances nextRunAt into the future', async () => {
     store = await seed([scheduledTask('t-due', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
 
-    // 3s + ε: only the catchup setTimeout is in range (interval fires at 60s).
-    await vi.advanceTimersByTimeAsync(3_100)
-    expect(await waitFor(() => runs.length >= 1)).toBe(true)
-    await settle(50)
+    // Only the catchup timer fires at 3s; don't accidentally run a manual tick.
+    await advanceAndDrain(2_999, 0)
+    expect(runs).toHaveLength(0)
+    await advanceAndDrain(1)
     expect(runs).toHaveLength(1)
     expect(runs[0]).toEqual({ id: 't-due', trigger: 'scheduled' })
 
@@ -339,22 +371,59 @@ describe('SchedulerService lifecycle', () => {
     expect(task?.execution.lastTriggeredAt).toBe(T0 - 30_000)
   })
 
+  it('a timer tick does not settle until the final reservation mutation commits', async () => {
+    const due = T0 - 30_000
+    store = await seed([scheduledTask('t-due', { mode: 'scheduled', cron: '* * * * *', nextRunAt: due })])
+    const originalMutate = store.mutate.bind(store)
+    const entered = Promise.withResolvers<void>()
+    const unblock = Promise.withResolvers<void>()
+    vi.spyOn(store, 'mutate').mockImplementation(async (kind, mutator, options) => {
+      // The stub has accepted the dispatch, but the next mutation must still
+      // persist lastTriggeredAt and clear the durable reservation.
+      if (runs.length === 1) {
+        entered.resolve()
+        await unblock.promise
+      }
+      return originalMutate(kind, mutator, options)
+    })
+    scheduler = makeScheduler()
+    startTrackedScheduler()
+    try {
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(timerPasses).toHaveLength(1)
+      let finished = false
+      const pass = timerPasses[0]!.then(() => { finished = true })
+      await entered.promise
+      expect(runs).toHaveLength(1)
+      expect(finished).toBe(false)
+      expect(store.get('t-due')?.execution.dispatchingRunAt).toBe(due)
+      expect(store.get('t-due')?.execution.lastTriggeredAt).toBeUndefined()
+      unblock.resolve()
+      await pass
+      const reopened = new TaskStore({ file: store.location() })
+      await reopened.load()
+      expect(reopened.get('t-due')?.execution).toMatchObject({
+        lastTriggeredAt: due, nextRunAt: T0 + 60_000,
+      })
+      expect(reopened.get('t-due')?.execution.dispatchingRunAt).toBeUndefined()
+      expect(runs).toHaveLength(1)
+    } finally {
+      unblock.resolve()
+    }
+  })
+
   it('the 60s interval keeps ticking: one more run per due window', async () => {
     store = await seed([scheduledTask('t-due', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
 
-    await vi.advanceTimersByTimeAsync(3_100) // catchup: run #1, nextRunAt → T0+60s
-    expect(await waitFor(() => runs.length >= 1)).toBe(true)
-    // The scheduler now durably reserves then dispatches the queue entry;
-    // wait for that serial mutation before advancing fake time into tick #2.
-    await settle(50)
+    await advanceAndDrain(3_100) // catchup: run #1, nextRunAt → T0+60s
+    expect(runs).toHaveLength(1)
+    expect(store.get('t-due')?.execution.lastTriggeredAt).toBe(T0 - 30_000)
 
     // Crosses the interval's first firing at exactly T0 + 60s, where
     // nextRunAt (T0+60s) <= now makes the task due again: run #2.
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(await waitFor(() => runs.length >= 2)).toBe(true)
-    await settle(50)
+    await advanceAndDrain(60_000)
     expect(runs).toHaveLength(2)
     expect(runs[1]).toEqual({ id: 't-due', trigger: 'scheduled' })
 
@@ -366,42 +435,39 @@ describe('SchedulerService lifecycle', () => {
   it('dispose() stops both timers: no further ticks after teardown', async () => {
     store = await seed([scheduledTask('t-due', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
-    await vi.advanceTimersByTimeAsync(3_100)
-    expect(await waitFor(() => runs.length >= 1)).toBe(true)
-    await settle(50)
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(await waitFor(() => runs.length >= 2)).toBe(true)
+    startTrackedScheduler()
+    await advanceAndDrain(3_100)
+    expect(runs).toHaveLength(1)
+    await advanceAndDrain(60_000)
+    expect(runs).toHaveLength(2)
 
     scheduler.dispose()
     expect(vi.getTimerCount()).toBe(0)
 
     // Way past the next two interval windows — nothing may fire again.
-    await vi.advanceTimersByTimeAsync(120_000)
-    await settle(150)
+    await advanceAndDrain(120_000, 0)
     expect(runs).toHaveLength(2)
   })
 
   it('dispose() before the catchup fires clears it too (never runs once)', async () => {
     store = await seed([scheduledTask('t-due', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
     scheduler.dispose()
     expect(vi.getTimerCount()).toBe(0)
 
-    await vi.advanceTimersByTimeAsync(120_000)
-    await settle(150)
+    await advanceAndDrain(120_000, 0)
     expect(runs).toHaveLength(0)
   })
 
   it('a not-yet-due task (future nextRunAt) is never triggered', async () => {
     store = await seed([scheduledTask('t-future', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 + 10 * 60_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
 
-    await vi.advanceTimersByTimeAsync(3_100) // catchup tick
-    await vi.advanceTimersByTimeAsync(130_000) // two interval ticks (60s, 120s)
-    await settle(150)
+    await advanceAndDrain(3_100) // catchup tick
+    await advanceAndDrain(56_900) // first interval
+    await advanceAndDrain(60_000) // second interval
     expect(runs).toHaveLength(0)
     expect(store.get('t-future')?.execution.nextRunAt).toBe(T0 + 10 * 60_000) // untouched
   })
@@ -409,10 +475,9 @@ describe('SchedulerService lifecycle', () => {
   it('an in_progress task is skipped (and its schedule is NOT advanced)', async () => {
     store = await seed([scheduledTask('t-busy', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 }, { status: 'in_progress' })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
 
-    await vi.advanceTimersByTimeAsync(3_100)
-    await settle(150)
+    await advanceAndDrain(3_100)
     expect(runs).toHaveLength(0)
     // Still in the past: the guard runs before advanceAndMark.
     expect(store.get('t-busy')?.execution.nextRunAt).toBe(T0 - 30_000)
@@ -423,10 +488,9 @@ describe('SchedulerService lifecycle', () => {
     async status => {
       store = await seed([scheduledTask(`t-${status}`, { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 }, { status })])
       scheduler = makeScheduler()
-      scheduler.start()
+      startTrackedScheduler()
 
-      await vi.advanceTimersByTimeAsync(3_100)
-      await settle(100)
+      await advanceAndDrain(3_100)
       expect(runs).toHaveLength(0)
       expect(store.get(`t-${status}`)?.execution.nextRunAt).toBe(T0 - 30_000)
     },
@@ -435,10 +499,9 @@ describe('SchedulerService lifecycle', () => {
   it('a trashed task is skipped (and its schedule is NOT advanced)', async () => {
     store = await seed([scheduledTask('t-trashed', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 30_000 }, { trashedAt: T0 - 1_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
 
-    await vi.advanceTimersByTimeAsync(3_100)
-    await settle(150)
+    await advanceAndDrain(3_100)
     expect(runs).toHaveLength(0)
     expect(store.get('t-trashed')?.execution.nextRunAt).toBe(T0 - 30_000)
   })
@@ -448,13 +511,9 @@ describe('SchedulerService lifecycle', () => {
     // NOT execute (missed-while-down semantics), recording no trigger.
     store = await seed([scheduledTask('t-missed', { mode: 'scheduled', cron: '* * * * *', nextRunAt: T0 - 6 * 60_000 })])
     scheduler = makeScheduler()
-    scheduler.start()
+    startTrackedScheduler()
 
-    await vi.advanceTimersByTimeAsync(3_100)
-    // The store starts unloaded: undefined must not satisfy the wait before
-    // the catchup has loaded and durably advanced the schedule.
-    expect(await waitFor(() => store.get('t-missed')?.execution.nextRunAt === T0 + 60_000)).toBe(true)
-    await settle(100)
+    await advanceAndDrain(3_100)
     expect(runs).toHaveLength(0)
     const task = store.get('t-missed')
     expect(task?.execution.nextRunAt).toBe(T0 + 60_000)
