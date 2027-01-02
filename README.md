@@ -314,7 +314,7 @@ node tests/manual-git-e2e.mjs   # 真 git 端到端手测（worktree 全链路 +
 
 ### 0.11.3
 
-- **兼容 DSH 0.4.1-alpha.2 永久删除会话**（[#144](https://github.com/cloader/dsh-taskboard/pull/144)）。新版停止事件会释放看板拥有的 Agent（包括已结算、仍可续聊的会话）；收到永久删除确认后解除已删除会话的卡片导航与定时复用关联。保留任务、评论、执行报告及 Worktree，不自动验收或归档；旧版会话归档行为不变。
+- **兼容 DSH 0.4.1-alpha.2 永久删除会话**（[#144](https://github.com/cloader/dsh-taskboard/pull/144)）。DSH 0.4 的批量停止事件会释放看板拥有的 Agent（包括已结算、仍可续聊的会话）；停止不等于删除，仅在收到永久删除确认后解除已删除会话的卡片导航与定时复用关联。保留任务、评论、执行报告及 Worktree，不自动验收或归档；旧版会话归档行为不变。
 - **开发工具链改用 pnpm**（[#143](https://github.com/cloader/dsh-taskboard/pull/143)）。固定版本与锁文件，Git Worktree 独立安装并共享内容仓库。npm 插件发布和 DSH 安装方式不变，用户无需安装 pnpm。
 - **提高调度回归测试稳定性**（[#145](https://github.com/cloader/dsh-taskboard/pull/145)）。等待计时器触发的实际调度和台账写入完成，增加延迟结算回归；不改变生产调度策略。
 - **升级提示**。更新至 `0.11.3` 后重启 `dsh web` 并刷新浏览器。永久删除会清除 DSH 的会话历史，请先确认备份；本次不迁移旧的失效会话引用，也不补偿宿主异常退出时未收到的删除事件。
