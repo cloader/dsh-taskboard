@@ -1,5 +1,21 @@
 # 更新日志 / Changelog
 
+### 0.11.3 — 2027-01-02
+
+- **兼容 DSH 0.4.1-alpha.2 永久删除会话**（[#144](https://github.com/cloader/dsh-taskboard/pull/144)）。DSH 0.4 的批量停止事件会释放看板拥有的 Agent（包括已结算、仍可续聊的会话）；停止不等于删除，仅在收到永久删除确认后解除已删除会话的卡片导航与定时复用关联。保留任务、评论、执行报告及 Worktree，不自动验收或归档；旧版会话归档行为不变。
+- **开发工具链改用 pnpm**（[#143](https://github.com/cloader/dsh-taskboard/pull/143)）。固定版本与锁文件，Git Worktree 独立安装并共享内容仓库。npm 插件发布和 DSH 安装方式不变，用户无需安装 pnpm。
+- **提高调度回归测试稳定性**（[#145](https://github.com/cloader/dsh-taskboard/pull/145)）。等待计时器触发的实际调度和台账写入完成，增加延迟结算回归；不改变生产调度策略。
+- **升级提示**。更新至 `0.11.3` 后重启 `dsh web` 并刷新浏览器。永久删除会清除 DSH 的会话历史，请先确认备份；本次不迁移旧的失效会话引用，也不补偿宿主异常退出时未收到的删除事件。
+- **验证范围**。Linux GitHub CI（Node.js 24/26）各通过 975 项测试、类型检查、构建及真实 Git E2E；使用本地确定性模型实测真实 DSH Web 宿主：0.4.1-alpha.2 普通/Worktree、冷启动历史、空闲及运行中的永久删除、重启后永久删除、定时复用；0.4.0-rc.2 普通/Worktree、冷启动历史及已结算会话归档。rc.2 的永久删除及运行中归档、0.3.x/更早版本和 Windows Desktop 尚未用本次补丁实测。
+
+**English**
+
+- **Support permanent session deletion on DSH 0.4.1-alpha.2** ([#144](https://github.com/cloader/dsh-taskboard/pull/144)). Release Taskboard-owned Agent handles on the DSH 0.4 batch stop event, including settled but resumable sessions. A stop does not imply deletion. Detach deleted-session navigation and scheduled reuse only after confirmed deletion. Keep cards, comments, execution reports and worktrees without automatically accepting or archiving tasks. Legacy session archival behavior is unchanged.
+- **Use pnpm for development** ([#143](https://github.com/cloader/dsh-taskboard/pull/143)). Pin the package manager and lockfile; install each Git worktree independently while sharing the content store. npm distribution and DSH plugin installation are unchanged; end users do not need pnpm.
+- **Stabilize scheduler regression tests** ([#145](https://github.com/cloader/dsh-taskboard/pull/145)). Await actual timer-triggered scheduling and durable ledger writes, with a delayed-finalization regression; production scheduling policy is unchanged.
+- **After upgrading** to `0.11.3`, restart `dsh web` and refresh the browser. Permanent deletion removes DSH session history; confirm backups first. This update does not migrate pre-existing stale session references or reconcile deletion events missed during an abnormal host exit.
+- **Verification**. Linux GitHub CI on Node.js 24 and 26 passed all 975 tests, type checking, builds and real Git E2E. Real DSH Web hosts with a deterministic local model covered: 0.4.1-alpha.2 ordinary/worktree tasks, cold-start history, idle and active permanent deletion, deletion after restart and scheduled reuse; 0.4.0-rc.2 ordinary/worktree tasks, cold-start history and archival of settled sessions. Permanent deletion and active-session archival on rc.2, 0.3.x/older releases and Windows Desktop were not re-tested with this patch.
+
 ### 0.11.2 — 2026-12-30
 
 - **修复 DSH 0.4 新建执行会话的历史加载失败**。看板使用工作区默认环境的主目录创建会话，兼容旧版 DSH 的项目路径。无法取得绝对路径时，任务会在认领和创建会话前停止，并提示检查工作区（[#140](https://github.com/cloader/dsh-taskboard/issues/140)）。

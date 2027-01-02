@@ -385,6 +385,7 @@ export const zh = {
   'detail.exec.trigger.manual': '手动',
   'detail.exec.trigger.scheduled': '定时',
   'detail.exec.trigger.comment': '留言',
+  'detail.exec.sessionDeleted': '会话已删除',
   'detail.exec.openTitle': '点击打开该执行会话：{id}',
   'detail.danger.delete': '🗑 删除（标记待清除）',
   'detail.danger.purgeConfirm': '物理清除不可恢复',
