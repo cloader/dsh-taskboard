@@ -43,7 +43,7 @@ function realDelay(ms: number): Promise<void> {
   return new Promise(resolve => { realSetTimeout(resolve, ms) })
 }
 
-/** Wait for the throttle phase, not a guessed delay after run() is called. */
+/** Wait for a specific phase, not a guessed delay after run() is called. */
 async function waitFor(predicate: () => boolean, budgetMs = 2_000): Promise<boolean> {
   const deadline = performance.now() + budgetMs
   while (!predicate() && performance.now() < deadline) await realDelay(5)
@@ -375,14 +375,16 @@ describe('SchedulerService lifecycle', () => {
     const due = T0 - 30_000
     store = await seed([scheduledTask('t-due', { mode: 'scheduled', cron: '* * * * *', nextRunAt: due })])
     const originalMutate = store.mutate.bind(store)
-    const entered = Promise.withResolvers<void>()
-    const unblock = Promise.withResolvers<void>()
+    let signalEntered!: () => void
+    let release!: () => void
+    const entered = new Promise<void>(resolve => { signalEntered = resolve })
+    const blocked = new Promise<void>(resolve => { release = resolve })
     vi.spyOn(store, 'mutate').mockImplementation(async (kind, mutator, options) => {
       // The stub has accepted the dispatch, but the next mutation must still
       // persist lastTriggeredAt and clear the durable reservation.
       if (runs.length === 1) {
-        entered.resolve()
-        await unblock.promise
+        signalEntered()
+        await blocked
       }
       return originalMutate(kind, mutator, options)
     })
@@ -393,12 +395,12 @@ describe('SchedulerService lifecycle', () => {
       expect(timerPasses).toHaveLength(1)
       let finished = false
       const pass = timerPasses[0]!.then(() => { finished = true })
-      await entered.promise
+      await Promise.race([entered, pass.then(() => { throw new Error('tick finished before finalization was blocked') })])
       expect(runs).toHaveLength(1)
       expect(finished).toBe(false)
       expect(store.get('t-due')?.execution.dispatchingRunAt).toBe(due)
       expect(store.get('t-due')?.execution.lastTriggeredAt).toBeUndefined()
-      unblock.resolve()
+      release()
       await pass
       const reopened = new TaskStore({ file: store.location() })
       await reopened.load()
@@ -408,7 +410,7 @@ describe('SchedulerService lifecycle', () => {
       expect(reopened.get('t-due')?.execution.dispatchingRunAt).toBeUndefined()
       expect(runs).toHaveLength(1)
     } finally {
-      unblock.resolve()
+      release()
     }
   })
 
