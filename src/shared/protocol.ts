@@ -1066,6 +1066,8 @@ export type TaskRecord = {
   updatedBy: Actor
   comments: CommentRecord[]
   executions: ExecutionRecord[]
+  /** Confirmed permanent DSH deletions; retain audit IDs but never open or reuse them. */
+  deletedSessionIds?: string[]
   /** How many older execution records were pruned by the retention cap. */
   executionsPruned?: number
   /**
@@ -1446,7 +1448,7 @@ export function taskAssociatedSessionIds(task: TaskRecord): string[] {
   const push = (raw: unknown) => {
     if (typeof raw === 'string') {
       const trimmed = raw.trim()
-      if (trimmed.length > 0 && !seen.has(trimmed)) {
+      if (trimmed.length > 0 && !seen.has(trimmed) && !isTaskSessionDeleted(task, trimmed)) {
         seen.add(trimmed)
         result.push(trimmed)
       }
@@ -1461,6 +1463,10 @@ export function taskAssociatedSessionIds(task: TaskRecord): string[] {
     }
   }
   return result
+}
+
+export function isTaskSessionDeleted(task: TaskRecord, id: string | undefined): boolean {
+  return id !== undefined && (task.deletedSessionIds?.includes(id) ?? false)
 }
 
 /**
@@ -1486,17 +1492,17 @@ export function taskAssociatedSessionIds(task: TaskRecord): string[] {
  * @returns the session id, or undefined when the card has no conversation yet.
  */
 export function taskSessionId(task: TaskRecord): string | undefined {
-  const running = task.executions?.find(ex => ex.outcome === 'running')
-  if (running?.sessionId !== undefined && running.sessionId.length > 0) return running.sessionId
-  const sessionExecution = task.executions === undefined
-    ? undefined
-    : [...task.executions].reverse().find(ex => ex.sessionId !== undefined && ex.sessionId.length > 0)
+  // Preserve the existing priority while omitting confirmed-deleted targets.
+  const live = (id: string | undefined): id is string => !!id && !isTaskSessionDeleted(task, id)
+  const running = task.executions?.find(ex => ex.outcome === 'running' && live(ex.sessionId))
+  if (running?.sessionId !== undefined) return running.sessionId
+  const sessionExecution = [...(task.executions ?? [])].reverse().find(ex => live(ex.sessionId))
   if (sessionExecution?.sessionId !== undefined) return sessionExecution.sessionId
-  if (task.claimedBy !== undefined && task.claimedBy.startsWith('session-')) return task.claimedBy
-  if (task.execution?.autoReuseSessionId !== undefined) return task.execution.autoReuseSessionId
-  if (task.execution?.reuseSessionId !== undefined) return task.execution.reuseSessionId
-  if (task.createdBy?.kind === 'agent' && task.createdBy.sessionId !== undefined) return task.createdBy.sessionId
-  if (task.updatedBy?.kind === 'agent' && task.updatedBy.sessionId !== undefined) return task.updatedBy.sessionId
+  if (live(task.claimedBy) && task.claimedBy.startsWith('session-')) return task.claimedBy
+  if (live(task.execution?.autoReuseSessionId)) return task.execution.autoReuseSessionId
+  if (live(task.execution?.reuseSessionId)) return task.execution.reuseSessionId
+  if (task.createdBy?.kind === 'agent' && live(task.createdBy.sessionId)) return task.createdBy.sessionId
+  if (task.updatedBy?.kind === 'agent' && live(task.updatedBy.sessionId)) return task.updatedBy.sessionId
   return undefined
 }
 
@@ -1915,6 +1921,7 @@ export function validateImportedTask(raw: unknown, now: number): { ok: true; tas
       updatedBy: actorOf(e.updatedBy),
       comments,
       executions,
+      ...(Array.isArray(e.deletedSessionIds) ? { deletedSessionIds: [...new Set(e.deletedSessionIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256))] } : {}),
       ...(typeof e.executionsPruned === 'number' ? { executionsPruned: e.executionsPruned } : {}),
       ...(typeof e.trashedAt === 'number' ? { trashedAt: e.trashedAt } : {}),
     }
@@ -1943,6 +1950,7 @@ export function isPlausibleTaskRecord(raw: unknown): boolean {
     && ALL_STATUSES.includes(t.status as TaskStatus)
     && typeof t.version === 'number' && Number.isFinite(t.version) && t.version >= 1
     && Array.isArray(t.comments) && Array.isArray(t.executions)
+    && (t.deletedSessionIds === undefined || (Array.isArray(t.deletedSessionIds) && t.deletedSessionIds.every(id => typeof id === 'string')))
     && typeof t.execution === 'object' && t.execution !== null
     && (t.execution as { mode?: unknown }).mode !== undefined
 }

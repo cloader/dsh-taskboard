@@ -11,7 +11,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ExternalSourcePanel } from './ExternalSourcePanel.tsx'
 import type { BoardController } from '../controller.ts'
 import type { CommentRecord, ExecutionRecord, TaskRecord } from '../../shared/protocol.ts'
-import { canTransition, checklistProgress, isArchivedAccepted, taskAssociatedSessionIds, taskSessionId } from '../../shared/protocol.ts'
+import { canTransition, checklistProgress, isArchivedAccepted, isTaskSessionDeleted, taskAssociatedSessionIds, taskSessionId } from '../../shared/protocol.ts'
 import { useAlert } from './AlertModal.tsx'
 import { checkNeedsHuman, fmtTime, isStaleClaim, shortId } from './format.ts'
 import { MOVE_KEYS, OUTCOME_KEYS, STATUS_KEYS, URGENCY_KEYS } from './labels.ts'
@@ -1089,7 +1089,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
                     <div className="dsh-atb-bubble-avatar">{c.threadId !== undefined ? '🤖' : '👤'}</div>
                     <div className="dsh-atb-bubble-main">
                       <div className="dsh-atb-bubble-meta">
-                        {c.threadId !== undefined && c.threadId.startsWith('session-') ? (
+                        {c.threadId !== undefined && c.threadId.startsWith('session-') && !isTaskSessionDeleted(task, c.threadId) ? (
                           <button
                             type="button"
                             className="dsh-atb-comment-agent"
@@ -1107,7 +1107,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
                         )}
                         {c.deliveredExecutionId !== undefined && (() => {
                           const session = task.executions.find(e => e.id === c.deliveredExecutionId)?.sessionId
-                          return session !== undefined
+                          return session !== undefined && !isTaskSessionDeleted(task, session)
                             ? (
                                 <button
                                   type="button"
@@ -1212,7 +1212,9 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
                 <span className="dsh-atb-exec-trigger">{e.trigger === 'manual' ? t('detail.exec.trigger.manual') : e.trigger === 'comment' ? t('detail.exec.trigger.comment') : t('detail.exec.trigger.scheduled')}</span>
                 <span className="dsh-atb-exec-outcome" data-outcome={e.outcome}>{t(OUTCOME_KEYS[e.outcome] ?? e.outcome)}</span>
                 <span className="dsh-atb-exec-time">{fmtTime(e.startedAt)}{e.endedAt !== undefined && ` · ${duration(e.startedAt, e.endedAt)}`}</span>
-                {e.sessionId !== undefined && (
+                {e.sessionId !== undefined && (isTaskSessionDeleted(task, e.sessionId) ? (
+                  <span className="dsh-atb-exec-session" title={e.sessionId}>🤖 {shortId(e.sessionId)} · {t('detail.exec.sessionDeleted')}</span>
+                ) : (
                   <button
                     type="button"
                     className="dsh-atb-exec-session"
@@ -1221,7 +1223,7 @@ export function TaskDetail({ task, controller, now }: { task: TaskRecord; contro
                   >
                     🤖 {shortId(e.sessionId)} ↗
                   </button>
-                )}
+                ))}
                 {e.error !== undefined && <span className="dsh-atb-exec-error" title={e.error}>{e.error.slice(0, 80)}{e.error.length > 80 ? '…' : ''}</span>}
               </div>
             ))}
