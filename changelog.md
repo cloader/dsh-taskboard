@@ -1,6 +1,9 @@
 # 更新日志 / Changelog
 
 ### 未发布 / Unreleased
+- **DSH 0.4.1-alpha.2 会话删除兼容**：按新版会话停止事件释放本插件拥有的 Agent（包括已结算、仍可续聊的会话），仅在永久删除确认后解除卡片导航和定时复用关联；保留任务、评论、报告及工作树，不自动验收或归档。旧版归档逻辑不变。
+- **DSH 0.4.1-alpha.2 session deletion**: release plugin-owned Agent handles on the new stop event, including settled but resumable sessions. Detach navigation and scheduled reuse only after confirmed deletion, retaining cards, comments, reports and worktrees without automatic acceptance or archival. Legacy archive behavior is unchanged.
+
 
 - **开发工具链迁移**：源码构建与 CI 使用固定版本 pnpm，采用 `pnpm-lock.yaml`；保留 npm 上的插件发布及 DSH 安装方式。Git Worktree 独立安装并共享内容仓库，不默认开启全局虚拟仓库。
 - **Development toolchain**: source builds and CI use pinned pnpm and `pnpm-lock.yaml`. npm distribution and DSH plugin installation are unchanged. Git worktrees install independently while sharing the content store; the global virtual store stays opt-in.

@@ -307,6 +307,14 @@ export class ExternalSessionSyncService {
     }
   }
 
+  /** A confirmed permanent deletion cannot emit a new turn or revive a card. */
+  noteDeletedSessions(ids: readonly string[]): void {
+    for (const id of ids) {
+      this.ignoredSessions.add(id)
+      this.lastActivityAt.delete(id)
+    }
+  }
+
   /**
    * Periodic active scan: checks whether external sessions linked to board tasks
    * are actively working, ensuring tasks in `in_review` / `todo` / `backlog`
@@ -322,6 +330,7 @@ export class ExternalSessionSyncService {
 
     for (const task of tasks) {
       const sessionId = task.claimedBy ?? task.executions[task.executions.length - 1]?.sessionId
+      if (sessionId && task.deletedSessionIds?.includes(sessionId)) continue
       if (sessionId === undefined || typeof sessionId !== 'string') continue
       if (this.deps.isSessionManaged?.(sessionId)) continue
       if (this.ignoredSessions.has(sessionId) || sessionId.startsWith('session-taskboard-')) continue
@@ -475,7 +484,7 @@ export class ExternalSessionSyncService {
   private async ensureSessionInProgress(sessionId: string, now: number): Promise<void> {
     await this.deps.store.mutate('task-updated', (ledger) => {
       const task = ledger.tasks.find(
-        t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
+        t => !t.deletedSessionIds?.includes(sessionId) && (t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId)),
       )
       if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
 
@@ -545,8 +554,9 @@ export class ExternalSessionSyncService {
 
     await this.deps.store.mutate('task-created', (ledger) => {
       // Find existing task linked to this session
+      if (ledger.tasks.some(t => t.deletedSessionIds?.includes(sessionId))) return undefined
       const existing = ledger.tasks.find(
-        t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
+        t => !t.deletedSessionIds?.includes(sessionId) && (t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId)),
       )
 
       if (existing !== undefined) {
@@ -648,7 +658,7 @@ export class ExternalSessionSyncService {
 
     await this.deps.store.mutate('task-updated', (ledger) => {
       const task = ledger.tasks.find(
-        t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
+        t => !t.deletedSessionIds?.includes(sessionId) && (t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId)),
       )
       if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
 
@@ -723,7 +733,7 @@ export class ExternalSessionSyncService {
 
     await this.deps.store.mutate('task-updated', (ledger) => {
       const task = ledger.tasks.find(
-        t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
+        t => !t.deletedSessionIds?.includes(sessionId) && (t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId)),
       )
       if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
       task.title = normalizeTitle(rawTitle)
@@ -757,7 +767,7 @@ export class ExternalSessionSyncService {
 
     await this.deps.store.mutate('execution-recorded', (ledger) => {
       const task = ledger.tasks.find(
-        t => t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId),
+        t => !t.deletedSessionIds?.includes(sessionId) && (t.claimedBy === sessionId || t.executions.some(e => e.sessionId === sessionId)),
       )
       if (task === undefined || task.trashedAt !== undefined || task.status === 'archived') return undefined
 

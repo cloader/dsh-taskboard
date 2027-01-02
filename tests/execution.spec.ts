@@ -957,6 +957,38 @@ describe('ExecutionService', () => {
     expect(disposed).toEqual([result.sessionId])
   })
 
+  it('DSH stop sets cancellation before quiescence; unrelated runs keep working', async () => {
+    const store = await storeWith(task(), task({ id: 't-other' }))
+    const agents = fakeAgents()
+    const svc = new ExecutionService({ store, agents, workspaces, events: fakeEvents(), now: () => 1_000 })
+    const first = await svc.run('t-run', 'manual'), second = await svc.run('t-other', 'manual')
+    if (!first.ok || !second.ok) throw new Error('run failed')
+    agents.idle(first.sessionId)
+    await svc.stopSessions([first.sessionId])
+    await waitFor(() => store.get('t-run')!.executions[0]!.outcome === 'cancelled')
+    expect(agents.disposedSessions).toEqual([first.sessionId])
+    expect(store.get('t-run')!.status).toBe('todo')
+    expect(store.get('t-other')!.executions[0]!.outcome).toBe('running')
+    agents.idle(second.sessionId)
+    await waitFor(() => store.get('t-other')!.executions[0]!.outcome === 'succeeded')
+    svc.dispose()
+  })
+
+  it('never submits work to a session stopped while startup is awaiting attach', async () => {
+    const store = await storeWith(task())
+    const agents = fakeAgents()
+    let available = true
+    const svc = new ExecutionService({ store, agents, workspaces: {
+      ...workspaces, attach: async () => { available = false },
+    }, events: fakeEvents(), now: () => 1_000, sessionAvailable: () => available })
+    const result = await svc.run('t-run', 'manual')
+    expect(result).toMatchObject({ ok: false, error: 'session stopped during startup' })
+    expect(agents.followups).toHaveLength(0)
+    expect(agents.injects).toHaveLength(0)
+    expect(store.get('t-run')!.status).toBe('todo')
+    svc.dispose()
+  })
+
   it('dispose() detaches the turn/end listener: late failures write nothing', async () => {
     // A live-looking execution gives an attached listener something to write.
     const store = await storeWith(task({

@@ -2430,6 +2430,43 @@ describe('client half', () => {
     localStorage.clear()
   })
 
+  it('TaskDetail: deleted session keeps audit history but offers no dead session links', async () => {
+    localStorage.clear()
+    const React = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { BoardController } = await import('../src/client/controller.ts')
+    const { TaskDetail } = await import('../src/client/board/TaskDetail.tsx')
+    const sessionId = 'session-deleted-1111'
+    const task = {
+      id: 't-deleted', title: 'Deleted session history', description: '', prompt: '', workspaceId: 'ws-a',
+      urgency: 'normal', status: 'in_review', blocked: false, execution: { mode: 'claim' },
+      version: 3, createdAt: 0, updatedAt: 0,
+      createdBy: { kind: 'agent', sessionId }, updatedBy: { kind: 'agent', sessionId },
+      deletedSessionIds: [sessionId],
+      comments: [{ id: 'c1', threadId: sessionId, body: 'Preserved evidence', version: 1, createdAt: 0 },
+        { id: 'c2', body: 'Delivered comment', version: 1, createdAt: 0, deliveredExecutionId: 'e-1', deliveredAt: 1 }],
+      executions: [{ id: 'e-1', trigger: 'manual', outcome: 'succeeded', sessionId, startedAt: 0, endedAt: 1 }],
+    }
+    const controller = new BoardController({
+      state: async () => ({ schemaVersion: 1, revision: 1, tasks: [task] }),
+      workspaces: async () => [{ id: 'ws-a', path: '/p/a', title: 'A', sessionCount: 0 }],
+      stream: () => () => {},
+    } as never)
+    controller.start()
+    const host = document.createElement('div'); document.body.append(host)
+    const root = createRoot(host)
+    try {
+      root.render(React.createElement(TaskDetail, { task: task as never, controller, now: 1_000 }))
+      await vi.waitFor(() => expect(host.textContent).toContain('Preserved evidence'))
+      expect(host.querySelector('.dsh-atb-detail-session')).toBeNull()
+      expect(host.querySelector('button.dsh-atb-comment-agent')).toBeNull()
+      expect(host.querySelector('button.dsh-atb-comment-delivered')).toBeNull()
+      host.querySelector<HTMLButtonElement>('.dsh-atb-section-toggle')!.click()
+      await vi.waitFor(() => expect(host.textContent).toContain('会话已删除'))
+      expect(host.querySelector('button.dsh-atb-exec-session')).toBeNull()
+    } finally { root.unmount(); host.remove(); controller.dispose(); localStorage.clear() }
+  }, 15_000)
+
   it('TaskCard: double-clicking a card directly jumps to the associated session', async () => {
     localStorage.clear()
     const React = await import('react')

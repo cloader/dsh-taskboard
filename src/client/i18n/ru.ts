@@ -385,6 +385,7 @@ export const ru: TaskboardDict = {
   'detail.exec.trigger.manual': 'Вручную',
   'detail.exec.trigger.scheduled': 'По расписанию',
   'detail.exec.trigger.comment': 'По комментарию',
+  'detail.exec.sessionDeleted': 'Сессия удалена',
   'detail.exec.openTitle': 'Нажмите, чтобы открыть сессию выполнения: {id}',
   'detail.danger.delete': '🗑 Удалить (пометить для очистки)',
   'detail.danger.purgeConfirm': 'Физическая очистка необратима',

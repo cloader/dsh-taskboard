@@ -31,6 +31,7 @@ import {
   parseCron,
   spawnNextCycle,
   taskSessionId,
+  isTaskSessionDeleted,
   type BoardSettings,
   type ExecutionRecord,
   type PeriodicCompletion,
@@ -150,6 +151,8 @@ export interface ExecutionDeps {
   settlementRetryDelaysMs?: readonly number[]
   /** Resolve a still-live agent so reload reconciliation can adopt its run. */
   liveAgent?: (sessionId: string) => LiveAgentFace | undefined
+  /** New DSH deletion can stop a claimed session during asynchronous startup. */
+  sessionAvailable?: (sessionId: string) => boolean
   /**
    * Git face for worktree isolation (0.3.0). Absent → every worktree-mode
    * fresh run degrades to the original directory; reuse refuses to start.
@@ -851,7 +854,7 @@ export class ExecutionService {
       // impossible here, the gate refused it). resumeScheduled's compatibility
       // check downgrades to a fresh session when cwd/preset/model drifted.
       const selectedSessionId = trigger === 'scheduled'
-        ? task.execution.reuseSessionId
+        ? (isTaskSessionDeleted(task, task.execution.reuseSessionId) ? undefined : task.execution.reuseSessionId)
         : trigger === 'comment'
           ? taskSessionId(task)
           : undefined
@@ -870,14 +873,14 @@ export class ExecutionService {
         const reuseCreatedSession = trigger === 'scheduled' && task.execution.cron !== undefined
           && task.execution.sessionReuseMode !== 'fresh'
         const previous = trigger === 'scheduled'
-          ? [...task.executions].reverse().find(e => e.trigger === 'scheduled' && e.sessionId !== undefined)
+          ? [...task.executions].reverse().find(e => e.trigger === 'scheduled' && e.sessionId !== undefined && !isTaskSessionDeleted(task, e.sessionId))
           : undefined
         const automaticSessionId = task.execution.autoReuseSessionId
           ?? (previous?.sessionReuseKey === sessionReuseKey ? previous.sessionId : undefined)
         const automaticSessionKey = task.execution.autoReuseSessionId !== undefined
           ? task.execution.autoReuseSessionKey
           : previous?.sessionReuseKey
-        const resumed = reuseCreatedSession && automaticSessionKey === sessionReuseKey && automaticSessionId !== undefined
+        const resumed = reuseCreatedSession && automaticSessionKey === sessionReuseKey && automaticSessionId !== undefined && !isTaskSessionDeleted(task, automaticSessionId)
           ? await this.deps.agents.resumeScheduled?.(automaticSessionId, createOptions)
           : undefined
         handle = resumed ?? await this.deps.agents.create(createOptions)
@@ -907,6 +910,10 @@ export class ExecutionService {
     options?.onPhase?.('verify')
     const stillRunning = await this.deps.store.read(ledger =>
       ledger.tasks.some(t => t.executions.some(e => e.id === executionId && e.outcome === 'running')))
+    if (this.deps.sessionAvailable?.(sessionId) === false) {
+      if (!handle.borrowed) await handle.dispose().catch(() => {})
+      return failStart('session stopped during startup')
+    }
     if (!stillRunning || this.runs.get(executionId)?.settlement?.outcome === 'cancelled' || this.disposed) {
       if (!handle.borrowed) await handle.dispose().catch(() => { /* best effort */ })
       // S1: do not leave the startup artifacts behind a cancelled run either.
@@ -941,7 +948,7 @@ export class ExecutionService {
     await this.deps.store.mutate('execution-recorded', ledger => {
       const target = ledger.tasks.find(t => t.id === taskId)
       const execution = target?.executions.find(e => e.id === executionId && e.outcome === 'running')
-      if (target === undefined || execution === undefined) return undefined
+      if (target === undefined || execution === undefined || this.deps.sessionAvailable?.(sessionId) === false) return undefined
       Object.assign(execution, { sessionId, ...(trigger === 'scheduled' ? { sessionReuseKey } : {}) })
       // `reuse` is independent of periodic completion: once the first run
       // creates a session, successor cards inherit this pointer and continue
@@ -965,6 +972,10 @@ export class ExecutionService {
     // Do not inject a scheduled prompt into an already running conversation.
     const current = this.deps.store.get(taskId)?.executions.find(e => e.id === executionId)
     const cancellationPending = this.runs.get(executionId)?.settlement?.outcome === 'cancelled' || this.disposed
+    if (this.deps.sessionAvailable?.(sessionId) === false) {
+      if (!handle.borrowed) await handle.dispose().catch(() => {})
+      return failStart('session stopped during startup')
+    }
     if (current?.outcome !== 'running' || cancellationPending || handle.agent.status === 'running') {
       if (!handle.borrowed) await handle.dispose().catch(() => { /* best effort */ })
       if (current?.outcome === 'running' && !cancellationPending) {
@@ -1278,6 +1289,21 @@ export class ExecutionService {
       inFlight: this.inFlight(), starting: this.starting.size, settling, exhausted, recovering,
       oldestSettlementMs, ...(nextRecoveryAt !== undefined ? { nextRecoveryAt } : {}),
     }
+  }
+
+  /** Register cancellation synchronously before the owner releases the
+   * handle, so an idle watcher cannot report success for a stopped turn.
+   * Do not wait on ledger/evidence I/O in the DSH release deadline. */
+  stopSessions(ids: readonly string[]): Promise<void> {
+    const set = new Set(ids)
+    const stops: Promise<void>[] = []
+    for (const [id, entry] of this.runs) {
+      if (!set.has(entry.sessionId)) continue
+      void this.requestSettlement(id, 'cancelled', undefined, true).catch(error =>
+        console.error('[dsh-taskboard] session stop settlement failed:', error))
+      stops.push(this.stopRun(entry))
+    }
+    return Promise.all(stops).then(() => undefined)
   }
 
   /** Managed sessions must not also be settled by external-session sync. */

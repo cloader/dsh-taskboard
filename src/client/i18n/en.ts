@@ -383,6 +383,7 @@ export const en: TaskboardDict = {
   'detail.exec.trigger.manual': 'Manual',
   'detail.exec.trigger.scheduled': 'Scheduled',
   'detail.exec.trigger.comment': 'Comment',
+  'detail.exec.sessionDeleted': 'Session deleted',
   'detail.exec.openTitle': 'Click to open the execution session: {id}',
   'detail.danger.delete': '🗑 Delete (mark for purge)',
   'detail.danger.purgeConfirm': 'Physical purge is irreversible',

@@ -44,6 +44,7 @@ import { watchJiraTools } from './host/jira-tool-toggle.ts'
 import { TemplateStore } from './host/templates.ts'
 import { ExternalSessionSyncService } from './host/session-sync.ts'
 import { archiveTasksForArchivedSession } from './host/session-archive.ts'
+import { OwnedSessionHandles, deletionSessionIds, detachDeletedSessions } from './host/session-lifecycle.ts'
 import { ERR, ToolError, registerTaskboardTools, workspaceFace, type WorkspaceFace } from './host/tools.ts'
 import { AssetStore } from './host/assets.ts'
 import { STORAGE_CONFIG_FILE, StorageCoordinator } from './host/storage.ts'
@@ -362,6 +363,21 @@ export function apply(ctx: Context): void {
       })
     }))
 
+    // The build's pinned SDK predates permanent deletion. These optional
+    // event names are harmless on older hosts; on alpha.2 they are the
+    // documented release/confirmed-deletion seam.
+    const onLifecycle = wsCtx.on.bind(wsCtx) as unknown as (
+      event: 'workspace/session-stop' | 'workspace/session-deleted',
+      listener: (request: unknown) => Promise<void> | void,
+    ) => () => void
+    workspaceDisposers.push(onLifecycle('workspace/session-deleted', async request => {
+      const ids = deletionSessionIds(request)
+      if (!ids.length) return
+      sessionSync.noteDeletedSessions(ids)
+      await storeReady
+      await detachDeletedSessions(store, ids, now)
+    }))
+
     // The narrow git face shared by execution (worktree isolation) and the
     // routes (merge / remove / workspace detection), plus the shared
     // nested-repo scanner for multi-repo mirrors (0.6.3).
@@ -371,14 +387,15 @@ export function apply(ctx: Context): void {
     wsCtx.inject(['agents'], (agentCtx: Context) => {
       const agentDisposers: Array<() => void> = []
       agentSessions = agentCtx.get('sessions') as { get?: (id: string) => unknown; list?: () => unknown[] } | undefined
+      const ownedSessions = new OwnedSessionHandles()
       const execution = new ExecutionService({
         store,
         agents: {
-          create: (options): Promise<never> => agentCtx.agents.create(options as never) as Promise<never>,
+          create: options => ownedSessions.start(options.sessionId, () => agentCtx.agents.create(options as never) as Promise<never>),
           resumeScheduled: scheduledSessionResumer({
             agents: {
               get: id => agentCtx.agents.get(id as never) as unknown as ReturnType<ScheduledSessionDeps['agents']['get']>,
-              resume: options => agentCtx.agents.resume(options as never) as Promise<never>,
+              resume: options => ownedSessions.start(options.resumeSessionId, () => agentCtx.agents.resume(options as never) as Promise<never>),
             },
             persistence: () => agentCtx.get('sessionPersistence') as ReturnType<ScheduledSessionDeps['persistence']>,
             onDegrade: (reason, sessionId) => console.warn(`[dsh-taskboard] scheduled session ${sessionId} could not be reused: ${reason}`),
@@ -389,6 +406,7 @@ export function apply(ctx: Context): void {
         // new execution service adopts these runs during reconciliation rather
         // than mistaking the reload for a host restart.
         liveAgent: sessionId => agentCtx.agents.get(sessionId as never) as never,
+        sessionAvailable: id => !ownedSessions.isStopping(id) && agentCtx.agents.get(id as never) !== undefined,
         workspaces: {
           get: id => workspaceFace(wsCtx.workspaceRegistry).get(id),
           attach: async (workspaceId, sessionId) => {
@@ -444,6 +462,16 @@ export function apply(ctx: Context): void {
       })
 
       activeExecution = execution
+      // Old releases send a single sessionId for archive-only stops. Keep
+      // their existing behavior; alpha.2 sends the whole stop set and expects
+      // us to release every writer we own, including already-settled runs.
+      agentDisposers.push(onLifecycle('workspace/session-stop', async request => {
+        const ids = deletionSessionIds(request)
+        if (!ids.length) return
+        const stop = execution.stopSessions(ids)
+        const release = ownedSessions.release(ids)
+        await Promise.all([stop, release])
+      }))
 
       // Host-side cron scheduler: due scheduled tasks execute even with no
       // browser open. It starts before the routes so queue clearing never
